@@ -180,8 +180,12 @@ export const registerCustomer = async (input, meta = {}) => {
   };
 };
 
-export const loginUser = async ({ email, password, rememberMe = false }, meta = {}) => {
-  const normalizedEmail = email.trim().toLowerCase();
+export const loginUser = async ({ email, password, role, rememberMe = false }, meta = {}) => {
+  if (!email && !password && role) {
+    return loginDemoUser(role, meta);
+  }
+
+  const normalizedEmail = String(email || '').trim().toLowerCase();
 
   const user = await prisma.user.findUnique({
     where: { email: normalizedEmail },
@@ -221,8 +225,8 @@ export const loginUser = async ({ email, password, rememberMe = false }, meta = 
 
 export const loginDemoUser = async (role, meta = {}) => {
   if (env.NODE_ENV === 'production') {
-    throw new ApiError(403, 'Demo login is disabled in production', {
-      code: 'DEMO_LOGIN_DISABLED',
+    throw new ApiError(403, 'Quick role login is disabled in production', {
+      code: 'ROLE_LOGIN_DISABLED',
     });
   }
 
@@ -230,7 +234,7 @@ export const loginDemoUser = async (role, meta = {}) => {
 
   const isAdmin = role === ROLES.ADMIN;
   const email = isAdmin ? 'demo.admin@laprimora.com' : 'demo.customer@laprimora.com';
-  const name = isAdmin ? 'Ananya Mehta (Demo Admin)' : 'Riya Kapoor (Demo Customer)';
+  const name = isAdmin ? 'Ananya Mehta' : 'Riya Kapoor';
 
   let user = await prisma.user.findUnique({ where: { email } });
 
@@ -276,10 +280,19 @@ export const loginDemoUser = async (role, meta = {}) => {
 
       return created;
     });
-  } else if (user.status !== 'Active') {
+  } else if (
+    user.status !== 'Active' ||
+    user.name === 'Ananya Mehta (Demo Admin)' ||
+    user.name === 'Riya Kapoor (Demo Customer)'
+  ) {
     user = await prisma.user.update({
       where: { id: user.id },
-      data: { status: 'Active' },
+      data: {
+        status: 'Active',
+        ...(user.name === 'Ananya Mehta (Demo Admin)' || user.name === 'Riya Kapoor (Demo Customer)'
+          ? { name }
+          : {}),
+      },
     });
   }
 

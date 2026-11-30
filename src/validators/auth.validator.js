@@ -38,11 +38,34 @@ export const registerSchema = {
 };
 
 export const loginSchema = {
-  body: z.object({
-    email: normalizedEmailSchema,
-    password: z.string().min(1, 'Password is required'),
-    rememberMe: z.boolean().optional(),
-  }),
+  body: z
+    .object({
+      email: normalizedEmailSchema.optional(),
+      password: z.string().min(1, 'Password is required').optional(),
+      role: z.enum(['Admin', 'Customer']).optional(),
+      rememberMe: z.boolean().optional(),
+    })
+    .superRefine((data, ctx) => {
+      const hasRole = Boolean(data.role);
+      const hasCredentials = data.email !== undefined || data.password !== undefined;
+      if (hasRole && !hasCredentials) {
+        return;
+      }
+      if (!data.email) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['email'],
+          message: 'Valid email is required',
+        });
+      }
+      if (!data.password) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['password'],
+          message: 'Password is required',
+        });
+      }
+    }),
 };
 
 export const refreshTokenSchema = {

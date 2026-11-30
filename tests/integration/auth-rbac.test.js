@@ -691,6 +691,26 @@ describe('Phase 7: Authentication, Sessions, Recovery, RBAC & Admin Management',
         .post('/api/auth/demo-login')
         .send({ role: 'Staff' });
       expect(invalidDemo.status).toBe(422);
+
+      // Direct /api/auth/login role sign-in for Admin & Customer buttons
+      const adminRoleLogin = await request(app)
+        .post('/api/auth/login')
+        .send({ role: 'Admin' });
+      expect(adminRoleLogin.status).toBe(200);
+      expect(adminRoleLogin.body.data.accessToken).toBeTruthy();
+      expect(adminRoleLogin.body.data.user.role).toBe('Admin');
+
+      const customerRoleLogin = await request(app)
+        .post('/api/auth/login')
+        .send({ role: 'Customer' });
+      expect(customerRoleLogin.status).toBe(200);
+      expect(customerRoleLogin.body.data.accessToken).toBeTruthy();
+      expect(customerRoleLogin.body.data.user.role).toBe('Customer');
+
+      const invalidRoleLogin = await request(app)
+        .post('/api/auth/login')
+        .send({ role: 'Staff' });
+      expect(invalidRoleLogin.status).toBe(422);
     });
   });
 });
