@@ -17,16 +17,52 @@ const DEFAULT_REFRESH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const REMEMBER_ME_REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000;
 
-export const getRefreshCookieOptions = (rememberMe = false) => ({
-  httpOnly: true,
-  secure: env.NODE_ENV === 'production',
-  sameSite:
-    env.COOKIE_SAME_SITE ||
-    (env.NODE_ENV === 'production' ? 'lax' : 'lax'),
-  ...(env.COOKIE_DOMAIN ? { domain: env.COOKIE_DOMAIN } : {}),
-  path: '/api',
-  maxAge: rememberMe ? REMEMBER_ME_REFRESH_TTL_MS : DEFAULT_REFRESH_TTL_MS,
-});
+const isCrossSiteHttpsRequest = (req) => {
+  if (!req || typeof req.get !== 'function') {
+    return false;
+  }
+
+  const origin = String(req.get('origin') || '').trim();
+  if (!origin.toLowerCase().startsWith('https://')) {
+    return false;
+  }
+
+  const forwardedProto = String(req.get('x-forwarded-proto') || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const isHttps = Boolean(req.secure) || forwardedProto === 'https';
+  if (!isHttps) {
+    return false;
+  }
+
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const requestHost = String(req.get('x-forwarded-host') || req.get('host') || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    return Boolean(requestHost) && originHost !== requestHost;
+  } catch {
+    return false;
+  }
+};
+
+export const getRefreshCookieOptions = (rememberMe = false, req = null) => {
+  const crossSiteHttps = isCrossSiteHttpsRequest(req);
+  const sameSite = env.COOKIE_SAME_SITE || (crossSiteHttps ? 'none' : 'lax');
+  const secure =
+    sameSite === 'none' || env.NODE_ENV === 'production' || crossSiteHttps;
+
+  return {
+    httpOnly: true,
+    secure,
+    sameSite,
+    ...(env.COOKIE_DOMAIN ? { domain: env.COOKIE_DOMAIN } : {}),
+    path: '/api',
+    maxAge: rememberMe ? REMEMBER_ME_REFRESH_TTL_MS : DEFAULT_REFRESH_TTL_MS,
+  };
+};
 
 export const serializeUser = (user, extras = {}) => ({
   id: user.id,

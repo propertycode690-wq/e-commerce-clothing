@@ -2,6 +2,12 @@ import { env } from './env.js';
 
 const normalizeOrigin = (value = '') => value.trim().replace(/\/+$/, '');
 
+const LIVE_FRONTEND_ORIGINS = [
+  'https://la-primora.netlify.app',
+  'https://laprimora.in',
+  'https://www.laprimora.in',
+];
+
 const buildAllowedOrigins = () => {
   const configured = `${env.FRONTEND_URL || ''},${env.CORS_ORIGINS || ''}`
     .split(',')
@@ -10,14 +16,11 @@ const buildAllowedOrigins = () => {
 
   if (env.NODE_ENV === 'production') {
     const siteOrigin = env.SITE_URL ? normalizeOrigin(env.SITE_URL) : '';
-    const defaults = siteOrigin ? [siteOrigin] : [];
-    if (siteOrigin === 'https://laprimora.in') {
-      defaults.push('https://www.laprimora.in');
-    }
+    const defaults = [...LIVE_FRONTEND_ORIGINS, ...(siteOrigin ? [siteOrigin] : [])];
     return Array.from(new Set([...configured.filter((o) => !o.includes('localhost')), ...defaults]));
   }
 
-  return Array.from(new Set(configured));
+  return Array.from(new Set([...configured, ...LIVE_FRONTEND_ORIGINS]));
 };
 
 const allowedOrigins = buildAllowedOrigins();

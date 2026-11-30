@@ -72,6 +72,28 @@ describe('Express app foundation', () => {
       'http://localhost:3000'
     );
 
+    const netlifyPreflightRes = await request(app)
+      .options('/api/auth/login')
+      .set('Origin', 'https://la-primora.netlify.app')
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'content-type,authorization');
+
+    expect(netlifyPreflightRes.status).toBe(204);
+    expect(netlifyPreflightRes.headers['access-control-allow-origin']).toBe(
+      'https://la-primora.netlify.app'
+    );
+    expect(netlifyPreflightRes.headers['access-control-allow-credentials']).toBe('true');
+
+    const netlifyGetRes = await request(app)
+      .get('/api/settings/public')
+      .set('Origin', 'https://la-primora.netlify.app');
+
+    expect(netlifyGetRes.status).toBe(200);
+    expect(netlifyGetRes.headers['access-control-allow-origin']).toBe(
+      'https://la-primora.netlify.app'
+    );
+    expect(netlifyGetRes.headers['access-control-allow-credentials']).toBe('true');
+
     const blockedRes = await request(app)
       .get('/api/health')
       .set('Origin', 'https://unauthorized-origin.example');
