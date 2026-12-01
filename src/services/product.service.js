@@ -263,15 +263,69 @@ export const listProducts = async (query = {}, viewerUser = null) => {
   }
 
   if (query.targetGender) {
-    const g = String(query.targetGender).toLowerCase();
-    if (g === 'women') {
-      where.targetGender = { in: ['women', 'girls'] };
-    } else if (g === 'men') {
-      where.targetGender = { in: ['men', 'boys'] };
-    } else if (g === 'kids') {
-      where.targetGender = { in: ['kids_boy', 'kids_girl'] };
-    } else {
-      where.targetGender = g;
+    const VALID_TARGET_GENDERS = new Set([
+      'women',
+      'men',
+      'girls',
+      'boys',
+      'kids_boy',
+      'kids_girl',
+      'unisex',
+    ]);
+    const requestedGenders = String(query.targetGender)
+      .split(',')
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean);
+
+    const genderClauses = requestedGenders
+      .map((g) => {
+        if (g === 'women') {
+          return {
+            OR: [
+              { targetGender: { in: ['women', 'girls'] } },
+              {
+                AND: [
+                  { targetGender: null },
+                  { category: { name: { startsWith: 'Women' } } },
+                ],
+              },
+            ],
+          };
+        }
+        if (g === 'men') {
+          return {
+            OR: [
+              { targetGender: { in: ['men', 'boys'] } },
+              {
+                AND: [
+                  { targetGender: null },
+                  { category: { name: { startsWith: 'Men' } } },
+                ],
+              },
+            ],
+          };
+        }
+        if (g === 'kids') {
+          return {
+            OR: [
+              { targetGender: { in: ['kids_boy', 'kids_girl'] } },
+              {
+                AND: [
+                  { targetGender: null },
+                  { category: { name: { contains: 'Kids' } } },
+                ],
+              },
+            ],
+          };
+        }
+        return VALID_TARGET_GENDERS.has(g) ? { targetGender: g } : null;
+      })
+      .filter(Boolean);
+
+    if (genderClauses.length === 1) {
+      where.AND = [...(where.AND || []), genderClauses[0]];
+    } else if (genderClauses.length > 1) {
+      where.AND = [...(where.AND || []), { OR: genderClauses }];
     }
   }
 
