@@ -2,6 +2,7 @@ import { prisma } from '../config/database.js';
 import { ApiError } from '../utils/ApiError.js';
 import { recordAuditLog } from './audit.service.js';
 import { getEmailConfigStatus } from './email.service.js';
+import { formatCloudinaryPublicStatus } from './cloudinary.service.js';
 
 const DEFAULT_USEFUL_LINKS = [
   { id: 'lnk-shop', label: 'Shop All', url: '/products', enabled: true },
@@ -183,18 +184,33 @@ export const getPublicSettings = async () => {
   };
 };
 
-const formatAdminStoreSettings = (s) => ({
-  ...s,
-  websiteName: s.websiteName || s.storeName,
-  storeUrl: s.storeUrl || 'https://laprimora.in',
-  officialEmail: s.officialEmail || 'laprimoraclothing@gmail.com',
-  country: s.country || 'India',
-  freeShippingThreshold: Number(s.freeShippingThreshold),
-  socials: normalizeSocialsList(s.socials),
-  usefulLinks: normalizeUsefulLinks(s.usefulLinks),
-  emailPreferences: normalizeEmailPreferences(s.emailPreferences),
-  emailConfigStatus: getEmailConfigStatus(),
-});
+const formatAdminStoreSettings = (s) => {
+  const {
+    cloudinaryEnabled: _ce,
+    cloudinaryCloudName: _ccn,
+    cloudinaryApiKey: _cak,
+    cloudinaryApiSecretEncrypted: _case,
+    cloudinaryFolder: _cf,
+    cloudinaryLastTestedAt: _clta,
+    cloudinaryLastTestOk: _clto,
+    cloudinaryLastError: _cle,
+    ...rest
+  } = s;
+
+  return {
+    ...rest,
+    websiteName: s.websiteName || s.storeName,
+    storeUrl: s.storeUrl || 'https://laprimora.in',
+    officialEmail: s.officialEmail || 'laprimoraclothing@gmail.com',
+    country: s.country || 'India',
+    freeShippingThreshold: Number(s.freeShippingThreshold),
+    socials: normalizeSocialsList(s.socials),
+    usefulLinks: normalizeUsefulLinks(s.usefulLinks),
+    emailPreferences: normalizeEmailPreferences(s.emailPreferences),
+    emailConfigStatus: getEmailConfigStatus(),
+    mediaStorage: formatCloudinaryPublicStatus(s),
+  };
+};
 
 export const getStoreSettings = async () => {
   const s = await getOrCreateStoreSettings();

@@ -25,6 +25,8 @@ const envSchema = z.object({
   CLOUDINARY_CLOUD_NAME: z.string().optional().default(''),
   CLOUDINARY_API_KEY: z.string().optional().default(''),
   CLOUDINARY_API_SECRET: z.string().optional().default(''),
+  ENCRYPTION_MASTER_KEY: z.string().optional().default(''),
+  CLOUDINARY_ENCRYPTION_KEY: z.string().optional().default(''),
 
   EMAIL_HOST: z.string().optional().default(''),
   EMAIL_PORT: z.string().optional().default(''),

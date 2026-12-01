@@ -19,6 +19,14 @@ export const uploadMultipleImages = asyncHandler(async (req, res) => {
 });
 
 export const deleteImage = asyncHandler(async (req, res) => {
-  const result = await uploadService.deleteUploadedFile(req.params.publicId);
+  const publicId =
+    req.params.publicId ||
+    req.body?.publicId ||
+    req.query?.publicId ||
+    '';
+  const result = await uploadService.deleteUploadedFile(publicId, {
+    url: req.body?.url || req.query?.url,
+    storageProvider: req.body?.storageProvider || req.query?.storageProvider,
+  });
   return ApiResponse.send(res, 200, 'Uploaded image deleted', result);
 });

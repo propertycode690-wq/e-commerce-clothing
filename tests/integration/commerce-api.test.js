@@ -6,6 +6,11 @@ import { prisma } from '../../src/config/database.js';
 import { env } from '../../src/config/env.js';
 import { ensureDefaultPermissions } from '../../src/services/rbac.service.js';
 import {
+  resetCloudinaryClientOverride,
+  setCloudinaryClientOverride,
+} from '../../src/services/cloudinary.service.js';
+import { decryptSecret } from '../../src/utils/encryption.js';
+import {
   escapeHtml,
   isSmtpConfigured,
   resetEmailTransporterOverride,
@@ -1604,6 +1609,249 @@ describe('Phase 8: Complete E-Commerce APIs & End-to-End Integrity', () => {
       expect(failAudit).toBeTruthy();
 
       resetEmailTransporterOverride();
+    });
+  });
+
+  describe('Master Prompt 3: Cloudinary Media Storage & Admin Configuration', () => {
+    afterAll(() => {
+      resetCloudinaryClientOverride();
+    });
+
+    it('restricts Cloudinary settings to Admin and never leaks secrets in public or admin responses', async () => {
+      const custGet = await request(app)
+        .get('/api/settings/media/cloudinary')
+        .set('Authorization', `Bearer ${customer1Token}`);
+      expect(custGet.status).toBe(403);
+
+      const staffPut = await request(app)
+        .put('/api/settings/media/cloudinary')
+        .set('Authorization', `Bearer ${staffToken}`)
+        .send({ cloudName: 'hack', apiKey: 'hack', apiSecret: 'hack', enabled: true });
+      expect(staffPut.status).toBe(403);
+
+      const custTest = await request(app)
+        .post('/api/settings/media/cloudinary/test')
+        .set('Authorization', `Bearer ${customer1Token}`)
+        .send({});
+      expect(custTest.status).toBe(403);
+
+      const pubRes = await request(app).get('/api/settings/public');
+      expect(pubRes.status).toBe(200);
+      expect(pubRes.body.data.settings.cloudinaryCloudName).toBeUndefined();
+      expect(pubRes.body.data.settings.cloudinaryApiKey).toBeUndefined();
+      expect(pubRes.body.data.settings.cloudinaryApiSecretEncrypted).toBeUndefined();
+      expect(pubRes.body.data.settings.mediaStorage).toBeUndefined();
+    });
+
+    it('saves encrypted credentials, preserves blank secret updates, tests real client ping, & handles failures', async () => {
+      // Enabling without credentials must fail 422
+      const badEnable = await request(app)
+        .put('/api/settings/media/cloudinary')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ enabled: true, cloudName: 'only-cloud' });
+      expect(badEnable.status).toBe(422);
+
+      // Save full configuration
+      const saveRes = await request(app)
+        .put('/api/settings/media/cloudinary')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          cloudName: 'laprimora-test-cloud',
+          apiKey: '9988776655443322',
+          apiSecret: 'secret_abc_98765',
+          folder: 'laprimora/products',
+          enabled: true,
+        });
+      expect(saveRes.status).toBe(200);
+      expect(saveRes.body.data.cloudinary.status).toBe('Configuration Saved');
+      expect(saveRes.body.data.cloudinary.cloudName).toBe('laprimora-test-cloud');
+      expect(saveRes.body.data.cloudinary.apiKeyMasked).toContain('3322');
+      expect(saveRes.body.data.cloudinary.hasApiSecret).toBe(true);
+      expect(saveRes.body.data.cloudinary.apiSecret).toBeUndefined();
+      expect(saveRes.body.data.cloudinary.cloudinaryApiSecretEncrypted).toBeUndefined();
+
+      // Verify AES-256-GCM encryption at rest in DB
+      const dbSettings = await prisma.storeSettings.findFirst();
+      expect(dbSettings.cloudinaryApiSecretEncrypted).toMatch(/^enc:v1:/);
+      expect(dbSettings.cloudinaryApiSecretEncrypted).not.toContain('secret_abc_98765');
+      expect(decryptSecret(dbSettings.cloudinaryApiSecretEncrypted)).toBe('secret_abc_98765');
+
+      // Audit log must never expose credentials
+      const auditRow = await prisma.auditLog.findFirst({
+        where: { action: 'CLOUDINARY_SETTINGS_UPDATED' },
+        orderBy: { createdAt: 'desc' },
+      });
+      expect(JSON.stringify(auditRow)).not.toContain('secret_abc_98765');
+      expect(JSON.stringify(auditRow)).not.toContain('9988776655443322');
+
+      // Updating folder with blank apiSecret preserves existing encrypted secret
+      const partialUpdate = await request(app)
+        .put('/api/settings/media/cloudinary')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          cloudName: 'laprimora-test-cloud',
+          folder: 'laprimora/atelier',
+          apiSecret: '',
+          enabled: true,
+        });
+      expect(partialUpdate.status).toBe(200);
+      const dbAfterPartial = await prisma.storeSettings.findFirst();
+      expect(decryptSecret(dbAfterPartial.cloudinaryApiSecretEncrypted)).toBe('secret_abc_98765');
+
+      // Store settings GET also returns safe mediaStorage without encrypted secret
+      const adminStoreRes = await request(app)
+        .get('/api/settings/store')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(adminStoreRes.status).toBe(200);
+      expect(adminStoreRes.body.data.settings.cloudinaryApiSecretEncrypted).toBeUndefined();
+      expect(adminStoreRes.body.data.settings.mediaStorage.cloudName).toBe('laprimora-test-cloud');
+
+      // Test Connection failure updates status to Connection Failed
+      setCloudinaryClientOverride({
+        api: {
+          ping: async () => {
+            throw { error: { message: 'Invalid Signature' } };
+          },
+        },
+        uploader: { upload: async () => ({}), destroy: async () => ({ result: 'ok' }) },
+      });
+      const failTestRes = await request(app)
+        .post('/api/settings/media/cloudinary/test')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({});
+      expect(failTestRes.status).toBe(400);
+      expect(failTestRes.body.error.message).toContain('Invalid Signature');
+
+      const statusAfterFail = await request(app)
+        .get('/api/settings/media/cloudinary')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(statusAfterFail.body.data.cloudinary.status).toBe('Connection Failed');
+
+      // Test Connection success updates status to Connected
+      setCloudinaryClientOverride({
+        api: {
+          ping: async (opts) => {
+            expect(opts.cloud_name).toBe('laprimora-test-cloud');
+            expect(opts.api_key).toBe('9988776655443322');
+            expect(opts.api_secret).toBe('secret_abc_98765');
+            return { status: 'ok' };
+          },
+        },
+        uploader: { upload: async () => ({}), destroy: async () => ({ result: 'ok' }) },
+      });
+      const okTestRes = await request(app)
+        .post('/api/settings/media/cloudinary/test')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({});
+      expect(okTestRes.status).toBe(200);
+      expect(okTestRes.body.data.result.connected).toBe(true);
+
+      const statusAfterOk = await request(app)
+        .get('/api/settings/media/cloudinary')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(statusAfterOk.body.data.cloudinary.status).toBe('Connected');
+    });
+
+    it('routes uploads/deletes through Cloudinary when enabled, persists ProductImage publicId, & falls back to local when disabled', async () => {
+      const destroyedIds = [];
+      let cloudCounter = 0;
+
+      setCloudinaryClientOverride({
+        api: { ping: async () => ({ status: 'ok' }) },
+        uploader: {
+          upload: async (_filePath, opts) => {
+            cloudCounter += 1;
+            return {
+              public_id: `${opts.folder}/img_${cloudCounter}`,
+              secure_url: `https://res.cloudinary.com/${opts.cloud_name}/image/upload/v173300000${cloudCounter}/${opts.folder}/img_${cloudCounter}.png`,
+              width: 800,
+              height: 1000,
+              format: 'png',
+            };
+          },
+          destroy: async (publicId) => {
+            destroyedIds.push(publicId);
+            return { result: 'ok' };
+          },
+        },
+      });
+
+      // Single upload via Cloudinary
+      const singleUp = await request(app)
+        .post('/api/uploads/image')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .attach('image', VALID_1X1_PNG, { filename: 'look.png', contentType: 'image/png' });
+      expect(singleUp.status).toBe(201);
+      expect(singleUp.body.data.file.storageProvider).toBe('cloudinary');
+      expect(singleUp.body.data.file.url).toContain('https://res.cloudinary.com/laprimora-test-cloud/');
+      expect(singleUp.body.data.file.publicId).toBe('laprimora/atelier/img_1');
+
+      // Multiple upload via Cloudinary
+      const multiUp = await request(app)
+        .post('/api/uploads/images')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .attach('images', VALID_1X1_PNG, { filename: 'gallery1.png', contentType: 'image/png' })
+        .attach('images', VALID_1X1_PNG, { filename: 'gallery2.png', contentType: 'image/png' });
+      expect(multiUp.status).toBe(201);
+      expect(multiUp.body.data.files).toHaveLength(2);
+      expect(multiUp.body.data.files.every((f) => f.storageProvider === 'cloudinary')).toBe(true);
+
+      // Create product with uploaded Cloudinary image -> stores publicId & storageProvider cleanly
+      const cloudProd = await request(app)
+        .post('/api/products')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          name: 'Cloudinary Silk Drape',
+          sku: 'CLD-SKU-01',
+          categoryId,
+          price: 3999,
+          status: 'Published',
+          images: [singleUp.body.data.file],
+          variants: [{ size: 'M', color: 'Ruby', sku: 'CLD-SKU-01-M', stock: 8 }],
+        });
+      expect(cloudProd.status).toBe(201);
+      expect(cloudProd.body.data.product.imageRecords[0].publicId).toBe('laprimora/atelier/img_1');
+      expect(cloudProd.body.data.product.imageRecords[0].storageProvider).toBe('cloudinary');
+
+      // Delete Cloudinary image via centralized delete endpoint
+      const delCloud = await request(app)
+        .post('/api/uploads/delete')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ publicId: 'laprimora/atelier/img_2', storageProvider: 'cloudinary' });
+      expect(delCloud.status).toBe(200);
+      expect(destroyedIds).toContain('laprimora/atelier/img_2');
+
+      // Disable Cloudinary -> status becomes Disabled & uploads fall back to local disk
+      const disableRes = await request(app)
+        .put('/api/settings/media/cloudinary')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ enabled: false });
+      expect(disableRes.status).toBe(200);
+      expect(disableRes.body.data.cloudinary.status).toBe('Disabled');
+
+      const localUp = await request(app)
+        .post('/api/uploads/image')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .attach('image', VALID_1X1_PNG, { filename: 'fallback.png', contentType: 'image/png' });
+      expect(localUp.status).toBe(201);
+      expect(localUp.body.data.file.storageProvider).toBe('local');
+      expect(localUp.body.data.file.url).toMatch(/^\/uploads\//);
+
+      // Local deletion deletes local file cleanly without invoking Cloudinary destroy
+      const beforeDestroyCount = destroyedIds.length;
+      const delLocal = await request(app)
+        .delete(`/api/uploads/${localUp.body.data.file.publicId}`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(delLocal.status).toBe(200);
+      expect(delLocal.body.data.storageProvider).toBe('local');
+      expect(destroyedIds.length).toBe(beforeDestroyCount);
+
+      // Existing Cloudinary product remains accessible
+      const checkProd = await request(app).get(`/api/products/${cloudProd.body.data.product.id}`);
+      expect(checkProd.status).toBe(200);
+      expect(checkProd.body.data.product.images[0]).toContain('https://res.cloudinary.com/');
+
+      resetCloudinaryClientOverride();
     });
   });
 });

@@ -11,6 +11,8 @@ router.use(requireAuth, requireRole(...CATALOG_EDITOR_ROLES));
 
 router.post('/image', uploadMiddleware.single('image'), uploadController.uploadSingleImage);
 router.post('/images', uploadMiddleware.array('images', 8), uploadController.uploadMultipleImages);
+router.post('/delete', uploadController.deleteImage);
+router.delete('/', uploadController.deleteImage);
 router.delete('/:publicId', uploadController.deleteImage);
 
 export default router;

@@ -540,14 +540,16 @@ model ProductVariant {
 }
 
 model ProductImage {
-  id        String   @id @default(uuid()) @db.Char(36)
-  productId String   @map("product_id") @db.Char(36)
-  url       String   @db.Text
-  altText   String?  @map("alt_text") @db.VarChar(200)
-  colorTag  String?  @map("color_tag") @db.VarChar(60)
-  isPrimary Boolean  @default(false) @map("is_primary")
-  sortOrder Int      @default(0) @map("sort_order")
-  createdAt DateTime @default(now()) @map("created_at")
+  id              String   @id @default(uuid()) @db.Char(36)
+  productId       String   @map("product_id") @db.Char(36)
+  url             String   @db.Text
+  publicId        String?  @map("public_id") @db.VarChar(255)
+  storageProvider String?  @map("storage_provider") @db.VarChar(30)
+  altText         String?  @map("alt_text") @db.VarChar(200)
+  colorTag        String?  @map("color_tag") @db.VarChar(60)
+  isPrimary       Boolean  @default(false) @map("is_primary")
+  sortOrder       Int      @default(0) @map("sort_order")
+  createdAt       DateTime @default(now()) @map("created_at")
 
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade, onUpdate: Cascade)
 
@@ -1121,10 +1123,18 @@ model StoreSettings {
   maintenanceMessage    String?              @map("maintenance_message") @db.VarChar(255)
   footerDescription     String?              @map("footer_description") @db.Text
   copyrightText         String?              @map("copyright_text") @db.VarChar(255)
-  usefulLinks           Json?                @map("useful_links")
-  socials               Json?
-  emailPreferences      Json?                @map("email_preferences")
-  updatedAt             DateTime             @updatedAt @map("updated_at")
+  usefulLinks                  Json?                @map("useful_links")
+  socials                      Json?
+  emailPreferences             Json?                @map("email_preferences")
+  cloudinaryEnabled            Boolean              @default(false) @map("cloudinary_enabled")
+  cloudinaryCloudName          String?              @map("cloudinary_cloud_name") @db.VarChar(120)
+  cloudinaryApiKey             String?              @map("cloudinary_api_key") @db.VarChar(120)
+  cloudinaryApiSecretEncrypted String?              @map("cloudinary_api_secret_encrypted") @db.Text
+  cloudinaryFolder             String?              @default("laprimora") @map("cloudinary_folder") @db.VarChar(120)
+  cloudinaryLastTestedAt       DateTime?            @map("cloudinary_last_tested_at")
+  cloudinaryLastTestOk         Boolean?             @map("cloudinary_last_test_ok")
+  cloudinaryLastError          String?              @map("cloudinary_last_error") @db.VarChar(255)
+  updatedAt                    DateTime             @updatedAt @map("updated_at")
 
   @@map("store_settings")
 }

@@ -209,3 +209,24 @@ export const upsertCourierSchema = {
     isActive: z.boolean().optional(),
   }),
 };
+
+export const updateCloudinarySettingsSchema = {
+  body: z.object({
+    cloudName: z.string().trim().max(120).optional(),
+    apiKey: z.string().trim().max(120).optional(),
+    apiSecret: z.string().trim().max(255).optional().or(z.literal('')),
+    folder: z.string().trim().max(120).optional(),
+    enabled: z.boolean().optional(),
+  }),
+};
+
+export const testCloudinaryConnectionSchema = {
+  body: z
+    .object({
+      cloudName: z.string().trim().max(120).optional(),
+      apiKey: z.string().trim().max(120).optional(),
+      apiSecret: z.string().trim().max(255).optional().or(z.literal('')),
+    })
+    .optional()
+    .default({}),
+};

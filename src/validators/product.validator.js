@@ -87,6 +87,8 @@ const imageEntrySchema = z.union([
   z.object({
     url: z.string().trim().min(1),
     colorTag: z.string().trim().max(60).nullable().optional(),
+    publicId: z.string().trim().max(255).nullable().optional(),
+    storageProvider: z.string().trim().max(30).nullable().optional(),
   }),
 ]);
 

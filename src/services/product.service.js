@@ -4,6 +4,48 @@ import { INTERNAL_ROLES } from '../utils/constants.js';
 import { slugify } from '../utils/formatters.js';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination.js';
 import { recordAuditLog } from './audit.service.js';
+import { extractCloudinaryPublicId } from './cloudinary.service.js';
+
+const extractLocalUploadFilename = (url = '') => {
+  const trimmed = String(url).trim();
+  if (trimmed.startsWith('/uploads/')) {
+    return trimmed.slice('/uploads/'.length);
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.pathname.startsWith('/uploads/')) {
+        return parsed.pathname.slice('/uploads/'.length);
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+};
+
+const buildProductImageRecord = (img, idx) => {
+  const url = (typeof img === 'string' ? img : img.url).trim();
+  const colorTag = typeof img === 'object' ? img.colorTag || null : null;
+  const inferredCloudId = extractCloudinaryPublicId(url);
+  const localFilename = extractLocalUploadFilename(url);
+  const publicId =
+    (typeof img === 'object' && img.publicId ? String(img.publicId).trim() : null) ||
+    inferredCloudId ||
+    localFilename;
+  const storageProvider =
+    (typeof img === 'object' && img.storageProvider ? String(img.storageProvider).trim() : null) ||
+    (inferredCloudId ? 'cloudinary' : localFilename ? 'local' : 'external');
+
+  return {
+    url,
+    publicId,
+    storageProvider,
+    colorTag,
+    isPrimary: idx === 0,
+    sortOrder: idx,
+  };
+};
 
 const isValidImageRef = (url = '') => {
   const trimmed = String(url).trim();
@@ -520,16 +562,7 @@ export const createProduct = async (input, actorUser) => {
         deliveryDays: input.deliveryDays || null,
         freeShipping: input.freeShipping !== undefined ? Boolean(input.freeShipping) : true,
         images: {
-          create: rawImages.map((img, idx) => {
-            const url = typeof img === 'string' ? img.trim() : img.url.trim();
-            const colorTag = typeof img === 'object' ? img.colorTag || null : null;
-            return {
-              url,
-              colorTag,
-              isPrimary: idx === 0,
-              sortOrder: idx,
-            };
-          }),
+          create: rawImages.map((img, idx) => buildProductImageRecord(img, idx)),
         },
         variants: {
           create: rawVariants.map((v) => ({
@@ -660,10 +693,7 @@ export const updateProduct = async (id, input, actorUser) => {
         await tx.productImage.createMany({
           data: input.images.map((img, idx) => ({
             productId: id,
-            url: typeof img === 'string' ? img.trim() : img.url.trim(),
-            colorTag: typeof img === 'object' ? img.colorTag || null : null,
-            isPrimary: idx === 0,
-            sortOrder: idx,
+            ...buildProductImageRecord(img, idx),
           })),
         });
       }
