@@ -23,7 +23,7 @@ const isCrossSiteHttpsRequest = (req) => {
   }
 
   const origin = String(req.get('origin') || '').trim();
-  if (!origin.toLowerCase().startsWith('https://')) {
+  if (!/^https?:\/\//i.test(origin)) {
     return false;
   }
 
