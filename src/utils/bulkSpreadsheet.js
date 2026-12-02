@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
 import { ApiError } from './ApiError.js';
 
 export const BULK_MAX_ROWS = 500;
@@ -348,6 +349,38 @@ const extractWorksheetGrid = (worksheet) => {
   return grid;
 };
 
+const loadXlsxWorkbookSafely = async (fileBuffer) => {
+  const workbook = new ExcelJS.Workbook();
+  try {
+    await workbook.xlsx.load(fileBuffer);
+    return workbook;
+  } catch {
+    // OpenPyXL writes worksheet rel targets like Target="/xl/comments/comment1.xml" which trigger
+    // an ExcelJS reconciliation TypeError; sanitize rel targets in memory and retry.
+    const zip = await JSZip.loadAsync(fileBuffer);
+    const relEntries = Object.keys(zip.files).filter((name) =>
+      /^xl\/worksheets\/_rels\/[^/]+\.rels$/i.test(name)
+    );
+    for (const entryName of relEntries) {
+      const xml = await zip.file(entryName).async('string');
+      const cleaned = xml
+        .replace(/<Relationship[^>]*Type="[^"]*\/(?:comments|vmlDrawing)"[^>]*\/>/gi, '')
+        .replace(/Target="\/xl\/worksheets\//gi, 'Target="')
+        .replace(/Target="\/xl\//gi, 'Target="../');
+      zip.file(entryName, cleaned);
+    }
+    const wbRel = zip.file('xl/_rels/workbook.xml.rels');
+    if (wbRel) {
+      const wbXml = await wbRel.async('string');
+      zip.file('xl/_rels/workbook.xml.rels', wbXml.replace(/Target="\/xl\//gi, 'Target="'));
+    }
+    const repairedBuffer = await zip.generateAsync({ type: 'nodebuffer' });
+    const retried = new ExcelJS.Workbook();
+    await retried.xlsx.load(repairedBuffer);
+    return retried;
+  }
+};
+
 export const parseBulkSpreadsheetFile = async (file) => {
   if (!file || !file.path) {
     throw new ApiError(400, 'No spreadsheet file uploaded.', { code: 'NO_FILE_UPLOADED' });
@@ -367,9 +400,9 @@ export const parseBulkSpreadsheetFile = async (file) => {
       });
     }
 
-    const workbook = new ExcelJS.Workbook();
+    let workbook;
     try {
-      await workbook.xlsx.load(fileBuffer);
+      workbook = await loadXlsxWorkbookSafely(fileBuffer);
     } catch {
       throw new ApiError(400, 'Failed to read Excel (.xlsx) workbook. Ensure it is not password-protected or corrupted.', {
         code: 'MALFORMED_XLSX',

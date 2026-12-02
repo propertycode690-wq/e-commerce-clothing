@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   buildSafeCsv,
@@ -118,5 +119,30 @@ describe('Bulk spreadsheet parser, generator & formula-injection utilities', () 
     const parsedSemi = await parseBulkSpreadsheetFile(semiCsv);
     expect(parsedSemi.rows).toHaveLength(1);
     expect(parsedSemi.rows[0].raw.sku).toBe('SEMI-1');
+  });
+
+  it('repairs and parses .xlsx files containing OpenPyXL /xl/comments/ relationship targets', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Products');
+    ws.addRow(['sku', 'name', 'category', 'price', 'stock']);
+    ws.addRow(['CMT-001', 'Commented Kurta', "Women's Ethnic", 1599, 12]);
+    const cleanBuf = await wb.xlsx.writeBuffer();
+
+    const zip = await JSZip.loadAsync(cleanBuf);
+    const relPath = 'xl/worksheets/_rels/sheet1.xml.rels';
+    const existingRel = zip.file(relPath)
+      ? await zip.file(relPath).async('string')
+      : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
+    const injectedRel = existingRel.replace(
+      '</Relationships>',
+      '<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="/xl/comments/comment1.xml" Id="comments"/></Relationships>'
+    );
+    zip.file(relPath, injectedRel);
+    const openpyxlStyleBuf = await zip.generateAsync({ type: 'nodebuffer' });
+
+    const tmpCommentXlsx = await makeTempFile('openpyxl-comments.xlsx', openpyxlStyleBuf);
+    const parsed = await parseBulkSpreadsheetFile(tmpCommentXlsx);
+    expect(parsed.rows).toHaveLength(1);
+    expect(parsed.rows[0].raw.sku).toBe('CMT-001');
   });
 });
