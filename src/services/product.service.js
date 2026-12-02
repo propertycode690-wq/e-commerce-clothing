@@ -47,7 +47,7 @@ const buildProductImageRecord = (img, idx) => {
   };
 };
 
-const isValidImageRef = (url = '') => {
+export const isValidImageRef = (url = '') => {
   const trimmed = String(url).trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('data:')) return false;
@@ -528,10 +528,11 @@ export const getProductByIdOrSlug = async (idOrSlug, viewerUser = null) => {
   };
 };
 
-export const createProduct = async (input, actorUser) => {
+export const createProduct = async (input, actorUser, options = {}) => {
+  const { allowAutoCreateCategory = true } = options;
   const categoryId = input.categoryId
     ? await resolveCategoryId(input.categoryId, { allowAutoCreate: false })
-    : await resolveCategoryId(input.category, { allowAutoCreate: true });
+    : await resolveCategoryId(input.category, { allowAutoCreate: allowAutoCreateCategory });
   if (!categoryId) {
     throw new ApiError(400, 'Valid category or categoryId is required', { code: 'INVALID_CATEGORY' });
   }

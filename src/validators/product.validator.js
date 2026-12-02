@@ -138,3 +138,50 @@ export const updateProductSchema = {
   }),
   body: createProductSchema.body.partial(),
 };
+
+export const bulkTemplateQuerySchema = {
+  query: z.object({
+    format: z.enum(['xlsx', 'csv']).default('xlsx'),
+  }),
+};
+
+const parseJsonObjectIfString = (val) => {
+  if (val === undefined || val === null || val === '') return undefined;
+  if (typeof val === 'string') {
+    try {
+      return JSON.parse(val);
+    } catch {
+      return val;
+    }
+  }
+  return val;
+};
+
+export const bulkPreviewRowsSchema = {
+  body: z.object({
+    rows: z.array(z.any()).min(1).max(500),
+    categoryOverrides: z.record(z.string(), z.string()).optional(),
+    rowImageOverrides: z.record(z.string(), z.array(imageEntrySchema)).optional(),
+    uploadedMediaMap: z.record(z.string(), z.any()).optional(),
+  }),
+};
+
+export const bulkImportSchema = {
+  body: z.object({
+    rows: z.preprocess(parseJsonObjectIfString, z.array(z.any()).max(500).optional()),
+    categoryOverrides: z.preprocess(
+      parseJsonObjectIfString,
+      z.record(z.string(), z.string()).optional()
+    ),
+    rowImageOverrides: z.preprocess(
+      parseJsonObjectIfString,
+      z.record(z.string(), z.array(imageEntrySchema)).optional()
+    ),
+    uploadedMediaMap: z.preprocess(
+      parseJsonObjectIfString,
+      z.record(z.string(), z.any()).optional()
+    ),
+    idempotencyKey: optionalTrimmedString(120),
+    batchSize: z.coerce.number().int().min(1).max(50).optional(),
+  }),
+};
