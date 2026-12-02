@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import ExcelJS from 'exceljs';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   buildSafeCsv,
@@ -89,5 +90,33 @@ describe('Bulk spreadsheet parser, generator & formula-injection utilities', () 
     const csv = buildSafeCsv(['Row', 'Reason'], [[2, '=HYPERLINK("http://evil.com")']]);
     expect(csv.startsWith('\uFEFF')).toBe(true);
     expect(csv).toContain(`2,"'=HYPERLINK(""http://evil.com"")"`);
+  });
+
+  it('detects product headers on non-first sheet and beneath banner title rows + supports semicolon CSV', async () => {
+    const wb = new ExcelJS.Workbook();
+    const guideSheet = wb.addWorksheet('Instructions');
+    guideSheet.addRow(['LA PRIMORA TEMPLATE GUIDE']);
+    guideSheet.addRow(['Fill out Products sheet']);
+
+    const prodSheet = wb.addWorksheet('Products');
+    prodSheet.addRow(['LA PRIMORA BULK UPLOAD']);
+    prodSheet.addRow([]);
+    prodSheet.addRow(['sku', 'name', 'category', 'price', 'stock']);
+    prodSheet.addRow(['BN-001', 'Banner Sheet Dress', "Women's Western", 1999, 10]);
+
+    const buf = Buffer.from(await wb.xlsx.writeBuffer());
+    const tmpMulti = await makeTempFile('multi-sheet.xlsx', buf);
+    const parsedXlsx = await parseBulkSpreadsheetFile(tmpMulti);
+    expect(parsedXlsx.rows).toHaveLength(1);
+    expect(parsedXlsx.rows[0].raw.sku).toBe('BN-001');
+    expect(parsedXlsx.rows[0].rowNumber).toBe(4);
+
+    const semiCsv = await makeTempFile(
+      'semi.csv',
+      Buffer.from('sku;name;category;price;stock\nSEMI-1;Linen Shirt;Men;1499;20\n', 'utf8')
+    );
+    const parsedSemi = await parseBulkSpreadsheetFile(semiCsv);
+    expect(parsedSemi.rows).toHaveLength(1);
+    expect(parsedSemi.rows[0].raw.sku).toBe('SEMI-1');
   });
 });

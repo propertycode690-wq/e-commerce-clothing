@@ -149,7 +149,7 @@ const cleanImportedCell = (rawVal) => {
   return String(rawVal);
 };
 
-export const parseCsvText = (rawText = '') => {
+export const parseCsvText = (rawText = '', delimiter = ',') => {
   const text = String(rawText || '').replace(/^\uFEFF/, '');
   const rows = [];
   let row = [];
@@ -175,7 +175,7 @@ export const parseCsvText = (rawText = '') => {
 
     if (ch === '"') {
       inQuotes = true;
-    } else if (ch === ',') {
+    } else if (ch === delimiter) {
       row.push(cell);
       cell = '';
     } else if (ch === '\r') {
@@ -232,33 +232,55 @@ const isTemplateFooterMarker = (cells = []) => {
   );
 };
 
+const detectHeaderRowIndex = (grid = []) => {
+  let bestIdx = -1;
+  let bestScore = 0;
+  const scanLimit = Math.min(grid.length, 30);
+
+  for (let i = 0; i < scanLimit; i += 1) {
+    const row = grid[i];
+    if (!Array.isArray(row) || isRowEmpty(row)) continue;
+
+    let matches = 0;
+    const matchedKeys = new Set();
+    for (const cell of row) {
+      const target = HEADER_ALIASES[normalizeHeaderKey(cleanImportedCell(cell))];
+      if (target && !matchedKeys.has(target)) {
+        matchedKeys.add(target);
+        matches += 1;
+      }
+    }
+
+    // Prefer rows matching core product fields (sku / name / price / category)
+    if (matches > bestScore) {
+      bestScore = matches;
+      bestIdx = i;
+    }
+  }
+
+  return bestScore >= 2 ? bestIdx : -1;
+};
+
 const convertGridToRowRecords = (grid = []) => {
   if (!Array.isArray(grid) || grid.length === 0) {
     throw new ApiError(400, 'The uploaded file is empty.', { code: 'EMPTY_BULK_FILE' });
   }
 
-  let headerRowIdx = -1;
-  for (let i = 0; i < grid.length; i += 1) {
-    if (!isRowEmpty(grid[i])) {
-      headerRowIdx = i;
-      break;
-    }
-  }
-
-  if (headerRowIdx === -1) {
+  if (grid.every((row) => isRowEmpty(row))) {
     throw new ApiError(400, 'No header row found in uploaded file.', { code: 'EMPTY_BULK_FILE' });
   }
 
-  const rawHeaders = grid[headerRowIdx].map((h) => String(h ?? '').trim());
-  const mappedHeaders = rawHeaders.map((h) => HEADER_ALIASES[normalizeHeaderKey(h)] || null);
-
-  if (!mappedHeaders.some(Boolean)) {
+  const headerRowIdx = detectHeaderRowIndex(grid);
+  if (headerRowIdx === -1) {
     throw new ApiError(
       400,
-      'Unrecognized template headers. Please download and use the sample Excel/CSV template.',
+      'Unrecognized template headers. Ensure the sheet has columns like sku, name, category, and price.',
       { code: 'INVALID_TEMPLATE_HEADERS' }
     );
   }
+
+  const rawHeaders = grid[headerRowIdx].map((h) => cleanImportedCell(h).trim());
+  const mappedHeaders = rawHeaders.map((h) => HEADER_ALIASES[normalizeHeaderKey(h)] || null);
 
   const records = [];
   for (let i = headerRowIdx + 1; i < grid.length; i += 1) {
@@ -310,6 +332,22 @@ const convertGridToRowRecords = (grid = []) => {
   };
 };
 
+const extractWorksheetGrid = (worksheet) => {
+  const grid = [];
+  const maxCols = Math.min(Math.max(worksheet.columnCount || 40, 40), 100);
+  worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+    const cells = [];
+    for (let col = 1; col <= maxCols; col += 1) {
+      cells.push(cleanImportedCell(row.getCell(col).value));
+    }
+    while (grid.length < rowNumber - 1) {
+      grid.push([]);
+    }
+    grid.push(cells);
+  });
+  return grid;
+};
+
 export const parseBulkSpreadsheetFile = async (file) => {
   if (!file || !file.path) {
     throw new ApiError(400, 'No spreadsheet file uploaded.', { code: 'NO_FILE_UPLOADED' });
@@ -338,27 +376,33 @@ export const parseBulkSpreadsheetFile = async (file) => {
       });
     }
 
-    const worksheet = workbook.worksheets[0];
-    if (!worksheet) {
+    if (!workbook.worksheets || workbook.worksheets.length === 0) {
       throw new ApiError(400, 'The Excel workbook has no worksheets.', { code: 'EMPTY_BULK_FILE' });
     }
 
-    const grid = [];
-    const maxCols = Math.min(worksheet.columnCount || 40, 60);
-    worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-      const cells = [];
-      for (let col = 1; col <= maxCols; col += 1) {
-        cells.push(cleanImportedCell(row.getCell(col).value));
-      }
-      while (grid.length < rowNumber - 1) {
-        grid.push([]);
-      }
-      grid.push(cells);
+    // Prioritize worksheets named Products/Catalog, otherwise scan all worksheets for valid product headers
+    const orderedSheets = [...workbook.worksheets].sort((a, b) => {
+      const aPreferred = /product|catalog|item/i.test(a.name || '') ? 0 : 1;
+      const bPreferred = /product|catalog|item/i.test(b.name || '') ? 0 : 1;
+      return aPreferred - bPreferred;
     });
+
+    let selectedGrid = null;
+    for (const sheet of orderedSheets) {
+      const candidateGrid = extractWorksheetGrid(sheet);
+      if (detectHeaderRowIndex(candidateGrid) !== -1) {
+        selectedGrid = candidateGrid;
+        break;
+      }
+    }
+
+    if (!selectedGrid) {
+      selectedGrid = extractWorksheetGrid(orderedSheets[0]);
+    }
 
     return {
       fileType: 'xlsx',
-      ...convertGridToRowRecords(grid),
+      ...convertGridToRowRecords(selectedGrid),
     };
   }
 
@@ -369,7 +413,19 @@ export const parseBulkSpreadsheetFile = async (file) => {
       });
     }
     const text = fileBuffer.toString('utf8');
-    const grid = parseCsvText(text);
+    let grid = parseCsvText(text, ',');
+    if (detectHeaderRowIndex(grid) === -1 && text.includes(';')) {
+      const semiGrid = parseCsvText(text, ';');
+      if (detectHeaderRowIndex(semiGrid) !== -1) {
+        grid = semiGrid;
+      }
+    } else if (detectHeaderRowIndex(grid) === -1 && text.includes('\t')) {
+      const tabGrid = parseCsvText(text, '\t');
+      if (detectHeaderRowIndex(tabGrid) !== -1) {
+        grid = tabGrid;
+      }
+    }
+
     return {
       fileType: 'csv',
       ...convertGridToRowRecords(grid),

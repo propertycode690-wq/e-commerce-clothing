@@ -10,9 +10,15 @@ export const BULK_MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
 const ALLOWED_EXTENSIONS = new Set(['.xlsx', '.csv']);
 const ALLOWED_MIME_TYPES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'text/csv',
-  'application/csv',
   'application/vnd.ms-excel',
+  'application/zip',
+  'application/x-zip-compressed',
+  'application/x-zip',
+  'text/csv',
+  'text/comma-separated-values',
+  'text/x-csv',
+  'application/x-csv',
+  'application/csv',
   'text/plain',
   'application/octet-stream',
 ]);
