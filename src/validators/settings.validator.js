@@ -85,7 +85,11 @@ export const updateStoreSettingsSchema = {
     businessDescription: nullableTrimmed(2000),
     storeUrl: safeHrefNullable(255),
     logoUrl: safeHrefNullable(500),
+    logoPublicId: nullableTrimmed(255),
+    logoStorageProvider: z.enum(['cloudinary', 'local', 'external']).nullable().optional(),
     faviconUrl: safeHrefNullable(500),
+    faviconPublicId: nullableTrimmed(255),
+    faviconStorageProvider: z.enum(['cloudinary', 'local', 'external']).nullable().optional(),
     officialEmail: nullableEmail,
     supportEmail: nullableEmail,
     supportPhone: nullableTrimmed(30),
@@ -208,25 +212,4 @@ export const upsertCourierSchema = {
     trackingBaseUrl: z.string().trim().max(255).nullable().optional(),
     isActive: z.boolean().optional(),
   }),
-};
-
-export const updateCloudinarySettingsSchema = {
-  body: z.object({
-    cloudName: z.string().trim().max(120).optional(),
-    apiKey: z.string().trim().max(120).optional(),
-    apiSecret: z.string().trim().max(255).optional().or(z.literal('')),
-    folder: z.string().trim().max(120).optional(),
-    enabled: z.boolean().optional(),
-  }),
-};
-
-export const testCloudinaryConnectionSchema = {
-  body: z
-    .object({
-      cloudName: z.string().trim().max(120).optional(),
-      apiKey: z.string().trim().max(120).optional(),
-      apiSecret: z.string().trim().max(255).optional().or(z.literal('')),
-    })
-    .optional()
-    .default({}),
 };

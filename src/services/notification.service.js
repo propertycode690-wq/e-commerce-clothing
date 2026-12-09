@@ -17,6 +17,38 @@ export const createNotification = async (
   });
 };
 
+export const notifyUsersByRole = async (
+  roles,
+  { title, message, type = 'system' },
+  txClient = prisma
+) => {
+  const roleList = Array.isArray(roles) ? roles.filter(Boolean) : [roles].filter(Boolean);
+  if (roleList.length === 0) return { count: 0 };
+
+  const recipients = await txClient.user.findMany({
+    where: {
+      role: { in: roleList },
+      status: 'Active',
+    },
+    select: { id: true, role: true },
+  });
+
+  if (recipients.length === 0) return { count: 0 };
+
+  const safeTitle = String(title || '').slice(0, 180);
+  const safeMessage = String(message || '');
+
+  return txClient.notification.createMany({
+    data: recipients.map((u) => ({
+      userId: u.id,
+      targetRole: u.role,
+      title: safeTitle,
+      message: safeMessage,
+      type,
+    })),
+  });
+};
+
 const buildUserNotificationWhere = (user, query = {}) => {
   const ownershipOr = [{ userId: user.id }];
   if (user.role) {

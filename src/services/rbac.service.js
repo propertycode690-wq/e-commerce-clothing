@@ -1,4 +1,5 @@
 import { prisma } from '../config/database.js';
+import { env } from '../config/env.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ROLES } from '../utils/constants.js';
 import {
@@ -9,48 +10,69 @@ import {
   RBAC_FUNCTIONS,
 } from '../utils/rbac.js';
 
+let defaultPermissionsReadyPromise = null;
+
 /**
  * Idempotently ensures every (routePath, role) permission record exists
  * without overwriting customized permissions on restarts.
+ * Cached per non-test process so logins avoid repeated remote DB round-trips.
  */
 export const ensureDefaultPermissions = async () => {
-  const rows = [];
-  for (const fn of RBAC_FUNCTIONS) {
-    for (const role of ALL_ROLES) {
-      rows.push({
-        routePath: fn.path,
-        functionKey: fn.id,
-        role,
-        isAllowed: fn.defaultRoles.includes(role),
-      });
+  if (env.NODE_ENV !== 'test' && defaultPermissionsReadyPromise) {
+    return defaultPermissionsReadyPromise;
+  }
+
+  const seed = async () => {
+    const rows = [];
+    for (const fn of RBAC_FUNCTIONS) {
+      for (const role of ALL_ROLES) {
+        rows.push({
+          routePath: fn.path,
+          functionKey: fn.id,
+          role,
+          isAllowed: fn.defaultRoles.includes(role),
+        });
+      }
     }
-  }
 
-  await prisma.rolePermission.createMany({
-    data: rows,
-    skipDuplicates: true,
-  });
-
-  // Always enforce mandatory Admin safety permissions
-  for (const mandatoryPath of MANDATORY_ADMIN_PATHS) {
-    const fn = RBAC_BY_PATH[mandatoryPath];
-    if (!fn) continue;
-    await prisma.rolePermission.upsert({
-      where: {
-        routePath_role: {
-          routePath: mandatoryPath,
-          role: ROLES.ADMIN,
-        },
-      },
-      update: { isAllowed: true },
-      create: {
-        routePath: mandatoryPath,
-        functionKey: fn.id,
-        role: ROLES.ADMIN,
-        isAllowed: true,
-      },
+    await prisma.rolePermission.createMany({
+      data: rows,
+      skipDuplicates: true,
     });
+
+    // Always enforce mandatory Admin safety permissions
+    await Promise.all(
+      MANDATORY_ADMIN_PATHS.map((mandatoryPath) => {
+        const fn = RBAC_BY_PATH[mandatoryPath];
+        if (!fn) return Promise.resolve();
+        return prisma.rolePermission.upsert({
+          where: {
+            routePath_role: {
+              routePath: mandatoryPath,
+              role: ROLES.ADMIN,
+            },
+          },
+          update: { isAllowed: true },
+          create: {
+            routePath: mandatoryPath,
+            functionKey: fn.id,
+            role: ROLES.ADMIN,
+            isAllowed: true,
+          },
+        });
+      })
+    );
+  };
+
+  if (env.NODE_ENV === 'test') {
+    return seed();
   }
+
+  defaultPermissionsReadyPromise = seed().catch((err) => {
+    defaultPermissionsReadyPromise = null;
+    throw err;
+  });
+  return defaultPermissionsReadyPromise;
 };
 
 export const getRbacMatrix = async () => {

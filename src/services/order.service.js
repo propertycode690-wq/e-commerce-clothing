@@ -567,6 +567,34 @@ export const createOrder = async (user, input, idempotencyKeyHeader = null) => {
         where: { id: cart.id },
         data: { appliedCouponCode: null },
       });
+    } else if (cart && cart.items.length > 0) {
+      for (const purchased of orderItemsData) {
+        const match = cart.items.find(
+          (ci) =>
+            ci.productId === purchased.productId &&
+            ((purchased.variantId && ci.variantId === purchased.variantId) ||
+              (!purchased.variantId &&
+                ci.size === (purchased.size || 'Free Size') &&
+                ci.color === (purchased.color || 'Default')))
+        );
+        if (!match) continue;
+        const remaining = match.quantity - purchased.quantity;
+        if (remaining <= 0) {
+          await tx.cartItem.delete({ where: { id: match.id } });
+        } else {
+          await tx.cartItem.update({
+            where: { id: match.id },
+            data: { quantity: remaining },
+          });
+        }
+      }
+      const leftCount = await tx.cartItem.count({ where: { cartId: cart.id } });
+      if (leftCount === 0) {
+        await tx.cart.update({
+          where: { id: cart.id },
+          data: { appliedCouponCode: null },
+        });
+      }
     }
 
     await recalculateCustomerMetrics(customerProfile.id, tx);
@@ -581,15 +609,17 @@ export const createOrder = async (user, input, idempotencyKeyHeader = null) => {
       tx
     );
 
-    await createNotification(
-      {
-        targetRole: ROLES.ADMIN,
-        title: `New Order #${createdOrder.orderNumber}`,
-        message: `₹${totalAmount} order received from ${customerProfile.name}.`,
-        type: 'order',
-      },
-      tx
-    );
+    if (isCod) {
+      await createNotification(
+        {
+          targetRole: ROLES.ADMIN,
+          title: `New Order #${createdOrder.orderNumber} (COD)`,
+          message: `₹${totalAmount} COD order confirmed from ${customerProfile.name}.`,
+          type: 'order',
+        },
+        tx
+      );
+    }
 
     return createdOrder;
   });

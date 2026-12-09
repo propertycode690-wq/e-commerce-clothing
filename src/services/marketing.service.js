@@ -3,6 +3,11 @@ import { ApiError } from '../utils/ApiError.js';
 import { roundCurrency } from '../utils/formatters.js';
 import { recordAuditLog } from './audit.service.js';
 import { calculateCouponDiscount } from './cart.service.js';
+import {
+  enqueueMediaCleanupTasks,
+  isLocalUploadPath,
+  processMediaCleanupTasks,
+} from './mediaLifecycle.service.js';
 import { formatProduct } from './product.service.js';
 
 // ============================================================================
@@ -157,6 +162,8 @@ const formatCampaign = (c) => ({
   description: c.description || '',
   banner: c.bannerUrl || null,
   bannerUrl: c.bannerUrl || null,
+  bannerPublicId: c.bannerPublicId || null,
+  bannerStorageProvider: c.bannerStorageProvider || null,
   runTime: c.runTimeLabel || '',
   runTimeLabel: c.runTimeLabel || '',
   startsAt: c.startsAt,
@@ -178,11 +185,15 @@ export const listCampaigns = async () => {
 };
 
 export const createCampaign = async (input) => {
+  const nextBannerUrl = input.bannerUrl || input.banner || null;
   const created = await prisma.campaign.create({
     data: {
       name: input.name.trim(),
       description: input.description || null,
-      bannerUrl: input.bannerUrl || input.banner || null,
+      bannerUrl: nextBannerUrl,
+      bannerPublicId: input.bannerPublicId || null,
+      bannerStorageProvider:
+        input.bannerStorageProvider || (isLocalUploadPath(nextBannerUrl) ? 'local' : null),
       runTimeLabel: input.runTimeLabel || input.runTime || null,
       startsAt: input.startsAt ? new Date(input.startsAt) : null,
       endsAt: input.endsAt ? new Date(input.endsAt) : null,
@@ -199,23 +210,76 @@ export const updateCampaign = async (id, input) => {
     throw new ApiError(404, 'Campaign not found', { code: 'CAMPAIGN_NOT_FOUND' });
   }
 
-  const updated = await prisma.campaign.update({
-    where: { id },
-    data: {
-      ...(input.name !== undefined ? { name: input.name.trim() } : {}),
-      ...(input.description !== undefined ? { description: input.description } : {}),
-      ...(input.bannerUrl !== undefined || input.banner !== undefined
-        ? { bannerUrl: input.bannerUrl ?? input.banner ?? null }
-        : {}),
-      ...(input.runTimeLabel !== undefined || input.runTime !== undefined
-        ? { runTimeLabel: input.runTimeLabel ?? input.runTime ?? null }
-        : {}),
-      ...(input.startsAt !== undefined ? { startsAt: input.startsAt ? new Date(input.startsAt) : null } : {}),
-      ...(input.endsAt !== undefined ? { endsAt: input.endsAt ? new Date(input.endsAt) : null } : {}),
-      ...(input.productsCount !== undefined ? { productsCount: Number(input.productsCount) } : {}),
-      ...(input.status !== undefined ? { status: input.status } : {}),
-    },
+  const hasBannerChange = input.bannerUrl !== undefined || input.banner !== undefined;
+  const nextBannerUrl = hasBannerChange ? (input.bannerUrl ?? input.banner ?? null) : existing.bannerUrl;
+  const nextBannerPublicId =
+    input.bannerPublicId !== undefined
+      ? input.bannerPublicId
+      : hasBannerChange && nextBannerUrl !== existing.bannerUrl
+      ? null
+      : existing.bannerPublicId;
+  const nextBannerStorageProvider =
+    input.bannerStorageProvider !== undefined
+      ? input.bannerStorageProvider
+      : hasBannerChange && nextBannerUrl !== existing.bannerUrl
+      ? (isLocalUploadPath(nextBannerUrl) ? 'local' : null)
+      : existing.bannerStorageProvider;
+
+  const isReplacingBanner =
+    hasBannerChange &&
+    existing.bannerUrl &&
+    existing.bannerUrl !== nextBannerUrl &&
+    (!nextBannerPublicId || nextBannerPublicId !== existing.bannerPublicId);
+
+  let cleanupTaskIds = [];
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.campaign.update({
+      where: { id },
+      data: {
+        ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(hasBannerChange
+          ? {
+              bannerUrl: nextBannerUrl,
+              bannerPublicId: nextBannerPublicId,
+              bannerStorageProvider: nextBannerStorageProvider,
+            }
+          : {}),
+        ...(input.runTimeLabel !== undefined || input.runTime !== undefined
+          ? { runTimeLabel: input.runTimeLabel ?? input.runTime ?? null }
+          : {}),
+        ...(input.startsAt !== undefined ? { startsAt: input.startsAt ? new Date(input.startsAt) : null } : {}),
+        ...(input.endsAt !== undefined ? { endsAt: input.endsAt ? new Date(input.endsAt) : null } : {}),
+        ...(input.productsCount !== undefined ? { productsCount: Number(input.productsCount) } : {}),
+        ...(input.status !== undefined ? { status: input.status } : {}),
+      },
+    });
+
+    if (isReplacingBanner) {
+      cleanupTaskIds = await enqueueMediaCleanupTasks(
+        tx,
+        [
+          {
+            url: existing.bannerUrl,
+            publicId: existing.bannerPublicId,
+            storageProvider: existing.bannerStorageProvider,
+          },
+        ],
+        { entityType: 'Campaign', entityId: id }
+      );
+    }
+
+    return row;
   });
+
+  if (cleanupTaskIds.length > 0) {
+    try {
+      await processMediaCleanupTasks(cleanupTaskIds);
+    } catch {
+      // Pending cleanup remains tracked
+    }
+  }
+
   return formatCampaign(updated);
 };
 
@@ -224,7 +288,32 @@ export const deleteCampaign = async (id) => {
   if (!existing) {
     throw new ApiError(404, 'Campaign not found', { code: 'CAMPAIGN_NOT_FOUND' });
   }
-  await prisma.campaign.delete({ where: { id } });
+
+  let cleanupTaskIds = [];
+  await prisma.$transaction(async (tx) => {
+    if (existing.bannerUrl || existing.bannerPublicId) {
+      cleanupTaskIds = await enqueueMediaCleanupTasks(
+        tx,
+        [
+          {
+            url: existing.bannerUrl,
+            publicId: existing.bannerPublicId,
+            storageProvider: existing.bannerStorageProvider,
+          },
+        ],
+        { entityType: 'Campaign', entityId: id }
+      );
+    }
+    await tx.campaign.delete({ where: { id } });
+  });
+
+  if (cleanupTaskIds.length > 0) {
+    try {
+      await processMediaCleanupTasks(cleanupTaskIds);
+    } catch {
+      // Pending cleanup remains tracked
+    }
+  }
 };
 
 // ============================================================================

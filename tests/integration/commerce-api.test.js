@@ -1,15 +1,12 @@
 import crypto from 'node:crypto';
+import { Writable } from 'node:stream';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import app from '../../src/app.js';
+import { cloudinary } from '../../src/config/cloudinary.js';
 import { prisma } from '../../src/config/database.js';
 import { env } from '../../src/config/env.js';
 import { ensureDefaultPermissions } from '../../src/services/rbac.service.js';
-import {
-  resetCloudinaryClientOverride,
-  setCloudinaryClientOverride,
-} from '../../src/services/cloudinary.service.js';
-import { decryptSecret } from '../../src/utils/encryption.js';
 import {
   escapeHtml,
   isSmtpConfigured,
@@ -939,32 +936,106 @@ describe('Phase 8: Complete E-Commerce APIs & End-to-End Integrity', () => {
         .get('/api/notifications')
         .set('Authorization', `Bearer ${customer1Token}`);
       expect(notifRes.status).toBe(200);
+      expect(Array.isArray(notifRes.body.data.notifications)).toBe(true);
+
+      // Admin receives ticket notification and Customer receives product launch notification with independent read state
+      const adminNotifs = await request(app)
+        .get('/api/notifications')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(adminNotifs.status).toBe(200);
+      expect(
+        adminNotifs.body.data.notifications.some((n) => n.title.includes('Support Ticket'))
+      ).toBe(true);
+
+      const newProdNotifRes = await request(app)
+        .post('/api/products')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          name: 'Zardozi Silk Clutch',
+          sku: 'NOTIF-SKU-01',
+          categoryId,
+          price: 2499,
+          status: 'Published',
+          variants: [{ size: 'Free Size', color: 'Gold', sku: 'NOTIF-SKU-01-G', stock: 5 }],
+        });
+      expect(newProdNotifRes.status).toBe(201);
+
+      const [c1Notifs, c2Notifs] = await Promise.all([
+        request(app).get('/api/notifications').set('Authorization', `Bearer ${customer1Token}`),
+        request(app).get('/api/notifications').set('Authorization', `Bearer ${customer2Token}`),
+      ]);
+      const c1Arrival = c1Notifs.body.data.notifications.find((n) =>
+        n.title.includes('New Arrival: Zardozi Silk Clutch')
+      );
+      const c2Arrival = c2Notifs.body.data.notifications.find((n) =>
+        n.title.includes('New Arrival: Zardozi Silk Clutch')
+      );
+      expect(c1Arrival).toBeTruthy();
+      expect(c2Arrival).toBeTruthy();
+      expect(c1Arrival.isRead).toBe(false);
+      expect(c2Arrival.isRead).toBe(false);
 
       const readAll = await request(app)
         .patch('/api/notifications/read-all')
         .set('Authorization', `Bearer ${customer1Token}`);
       expect(readAll.status).toBe(200);
+
+      // Customer2 still has unread notification independently of Customer1
+      const c2AfterC1Read = await request(app)
+        .get('/api/notifications')
+        .set('Authorization', `Bearer ${customer2Token}`);
+      const c2ArrivalAfter = c2AfterC1Read.body.data.notifications.find((n) => n.id === c2Arrival.id);
+      expect(c2ArrivalAfter.isRead).toBe(false);
     });
 
     it('validates image MIME/magic-bytes on upload and allows cleanup delete', async () => {
-      const badUpload = await request(app)
-        .post('/api/uploads/image')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .attach('image', Buffer.from('not-a-real-image'), { filename: 'fake.png', contentType: 'image/png' });
-      expect([400, 415, 422]).toContain(badUpload.status);
+      const uploadSpy = vi.spyOn(cloudinary.uploader, 'upload_stream').mockImplementation((_opts, cb) => {
+        return new Writable({
+          write(_chunk, _enc, next) {
+            next();
+          },
+          final(next) {
+            cb(null, {
+              secure_url: 'https://res.cloudinary.com/demo/image/upload/v1/la-primora/general/sample.png',
+              public_id: 'la-primora/general/sample',
+              format: 'png',
+              resource_type: 'image',
+              width: 1,
+              height: 1,
+              bytes: VALID_1X1_PNG.length,
+            });
+            next();
+          },
+        });
+      });
+      const destroySpy = vi.spyOn(cloudinary.uploader, 'destroy').mockResolvedValue({ result: 'ok' });
 
-      const goodUpload = await request(app)
-        .post('/api/uploads/image')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .attach('image', VALID_1X1_PNG, { filename: 'sample.png', contentType: 'image/png' });
-      expect(goodUpload.status).toBe(201);
-      expect(goodUpload.body.data.file.url).toMatch(/^\/uploads\//);
+      try {
+        const badUpload = await request(app)
+          .post('/api/uploads/image')
+          .set('Authorization', `Bearer ${adminToken}`)
+          .attach('image', Buffer.from('not-a-real-image'), { filename: 'fake.png', contentType: 'image/png' });
+        expect([400, 415, 422]).toContain(badUpload.status);
 
-      const publicId = goodUpload.body.data.file.publicId;
-      const delFile = await request(app)
-        .delete(`/api/uploads/${publicId}`)
-        .set('Authorization', `Bearer ${adminToken}`);
-      expect(delFile.status).toBe(200);
+        const goodUpload = await request(app)
+          .post('/api/uploads/image')
+          .set('Authorization', `Bearer ${adminToken}`)
+          .attach('image', VALID_1X1_PNG, { filename: 'sample.png', contentType: 'image/png' });
+        expect(goodUpload.status).toBe(201);
+        expect(goodUpload.body.data.file.url).toMatch(/^https:\/\/res\.cloudinary\.com\//);
+        expect(goodUpload.body.data.file.storageProvider).toBe('cloudinary');
+
+        const publicId = goodUpload.body.data.file.publicId;
+        const delFile = await request(app)
+          .post('/api/uploads/delete')
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ publicId, storageProvider: 'cloudinary' });
+        expect(delFile.status).toBe(200);
+        expect(delFile.body.data.deleted).toBe(true);
+      } finally {
+        uploadSpy.mockRestore();
+        destroySpy.mockRestore();
+      }
     });
 
     it('restricts audit logs to Admin and enforces RBAC on protected endpoints', async () => {
@@ -1059,6 +1130,16 @@ describe('Phase 8: Complete E-Commerce APIs & End-to-End Integrity', () => {
       expect(upiOrder.totalAmount).toBeGreaterThan(1000);
       expect(upiOrder.payments[0].gateway).toBe('upi_direct');
       expect(upiOrder.payments[0].status).toBe('Created');
+
+      // Admin MUST NOT receive an order notification while UPI payment is still Pending
+      const adminNotifsBeforePay = await request(app)
+        .get('/api/notifications?limit=50')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(
+        adminNotifsBeforePay.body.data.notifications.some((n) =>
+          n.title.includes(upiOrder.orderNumber)
+        )
+      ).toBe(false);
 
       // Duplicate checkout retry with same Idempotency-Key returns same order without double stock deduction
       const ordResDup = await request(app)
@@ -1194,6 +1275,15 @@ describe('Phase 8: Complete E-Commerce APIs & End-to-End Integrity', () => {
       expect(verifyRes.status).toBe(200);
       expect(verifyRes.body.data.paymentStatus).toBe('Paid');
       expect(verifyRes.body.data.verifiedReference).toBe('UTR555566667777');
+
+      const adminNotifsAfterPay = await request(app)
+        .get('/api/notifications?limit=50')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(
+        adminNotifsAfterPay.body.data.notifications.some(
+          (n) => n.title === `Order #${upiOrder.orderNumber} Confirmed`
+        )
+      ).toBe(true);
 
       // Double verification blocked cleanly
       const doubleVerify = await request(app)
@@ -1609,249 +1699,6 @@ describe('Phase 8: Complete E-Commerce APIs & End-to-End Integrity', () => {
       expect(failAudit).toBeTruthy();
 
       resetEmailTransporterOverride();
-    });
-  });
-
-  describe('Master Prompt 3: Cloudinary Media Storage & Admin Configuration', () => {
-    afterAll(() => {
-      resetCloudinaryClientOverride();
-    });
-
-    it('restricts Cloudinary settings to Admin and never leaks secrets in public or admin responses', async () => {
-      const custGet = await request(app)
-        .get('/api/settings/media/cloudinary')
-        .set('Authorization', `Bearer ${customer1Token}`);
-      expect(custGet.status).toBe(403);
-
-      const staffPut = await request(app)
-        .put('/api/settings/media/cloudinary')
-        .set('Authorization', `Bearer ${staffToken}`)
-        .send({ cloudName: 'hack', apiKey: 'hack', apiSecret: 'hack', enabled: true });
-      expect(staffPut.status).toBe(403);
-
-      const custTest = await request(app)
-        .post('/api/settings/media/cloudinary/test')
-        .set('Authorization', `Bearer ${customer1Token}`)
-        .send({});
-      expect(custTest.status).toBe(403);
-
-      const pubRes = await request(app).get('/api/settings/public');
-      expect(pubRes.status).toBe(200);
-      expect(pubRes.body.data.settings.cloudinaryCloudName).toBeUndefined();
-      expect(pubRes.body.data.settings.cloudinaryApiKey).toBeUndefined();
-      expect(pubRes.body.data.settings.cloudinaryApiSecretEncrypted).toBeUndefined();
-      expect(pubRes.body.data.settings.mediaStorage).toBeUndefined();
-    });
-
-    it('saves encrypted credentials, preserves blank secret updates, tests real client ping, & handles failures', async () => {
-      // Enabling without credentials must fail 422
-      const badEnable = await request(app)
-        .put('/api/settings/media/cloudinary')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ enabled: true, cloudName: 'only-cloud' });
-      expect(badEnable.status).toBe(422);
-
-      // Save full configuration
-      const saveRes = await request(app)
-        .put('/api/settings/media/cloudinary')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({
-          cloudName: 'laprimora-test-cloud',
-          apiKey: '9988776655443322',
-          apiSecret: 'secret_abc_98765',
-          folder: 'laprimora/products',
-          enabled: true,
-        });
-      expect(saveRes.status).toBe(200);
-      expect(saveRes.body.data.cloudinary.status).toBe('Configuration Saved');
-      expect(saveRes.body.data.cloudinary.cloudName).toBe('laprimora-test-cloud');
-      expect(saveRes.body.data.cloudinary.apiKeyMasked).toContain('3322');
-      expect(saveRes.body.data.cloudinary.hasApiSecret).toBe(true);
-      expect(saveRes.body.data.cloudinary.apiSecret).toBeUndefined();
-      expect(saveRes.body.data.cloudinary.cloudinaryApiSecretEncrypted).toBeUndefined();
-
-      // Verify AES-256-GCM encryption at rest in DB
-      const dbSettings = await prisma.storeSettings.findFirst();
-      expect(dbSettings.cloudinaryApiSecretEncrypted).toMatch(/^enc:v1:/);
-      expect(dbSettings.cloudinaryApiSecretEncrypted).not.toContain('secret_abc_98765');
-      expect(decryptSecret(dbSettings.cloudinaryApiSecretEncrypted)).toBe('secret_abc_98765');
-
-      // Audit log must never expose credentials
-      const auditRow = await prisma.auditLog.findFirst({
-        where: { action: 'CLOUDINARY_SETTINGS_UPDATED' },
-        orderBy: { createdAt: 'desc' },
-      });
-      expect(JSON.stringify(auditRow)).not.toContain('secret_abc_98765');
-      expect(JSON.stringify(auditRow)).not.toContain('9988776655443322');
-
-      // Updating folder with blank apiSecret preserves existing encrypted secret
-      const partialUpdate = await request(app)
-        .put('/api/settings/media/cloudinary')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({
-          cloudName: 'laprimora-test-cloud',
-          folder: 'laprimora/atelier',
-          apiSecret: '',
-          enabled: true,
-        });
-      expect(partialUpdate.status).toBe(200);
-      const dbAfterPartial = await prisma.storeSettings.findFirst();
-      expect(decryptSecret(dbAfterPartial.cloudinaryApiSecretEncrypted)).toBe('secret_abc_98765');
-
-      // Store settings GET also returns safe mediaStorage without encrypted secret
-      const adminStoreRes = await request(app)
-        .get('/api/settings/store')
-        .set('Authorization', `Bearer ${adminToken}`);
-      expect(adminStoreRes.status).toBe(200);
-      expect(adminStoreRes.body.data.settings.cloudinaryApiSecretEncrypted).toBeUndefined();
-      expect(adminStoreRes.body.data.settings.mediaStorage.cloudName).toBe('laprimora-test-cloud');
-
-      // Test Connection failure updates status to Connection Failed
-      setCloudinaryClientOverride({
-        api: {
-          ping: async () => {
-            throw { error: { message: 'Invalid Signature' } };
-          },
-        },
-        uploader: { upload: async () => ({}), destroy: async () => ({ result: 'ok' }) },
-      });
-      const failTestRes = await request(app)
-        .post('/api/settings/media/cloudinary/test')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({});
-      expect(failTestRes.status).toBe(400);
-      expect(failTestRes.body.error.message).toContain('Invalid Signature');
-
-      const statusAfterFail = await request(app)
-        .get('/api/settings/media/cloudinary')
-        .set('Authorization', `Bearer ${adminToken}`);
-      expect(statusAfterFail.body.data.cloudinary.status).toBe('Connection Failed');
-
-      // Test Connection success updates status to Connected
-      setCloudinaryClientOverride({
-        api: {
-          ping: async (opts) => {
-            expect(opts.cloud_name).toBe('laprimora-test-cloud');
-            expect(opts.api_key).toBe('9988776655443322');
-            expect(opts.api_secret).toBe('secret_abc_98765');
-            return { status: 'ok' };
-          },
-        },
-        uploader: { upload: async () => ({}), destroy: async () => ({ result: 'ok' }) },
-      });
-      const okTestRes = await request(app)
-        .post('/api/settings/media/cloudinary/test')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({});
-      expect(okTestRes.status).toBe(200);
-      expect(okTestRes.body.data.result.connected).toBe(true);
-
-      const statusAfterOk = await request(app)
-        .get('/api/settings/media/cloudinary')
-        .set('Authorization', `Bearer ${adminToken}`);
-      expect(statusAfterOk.body.data.cloudinary.status).toBe('Connected');
-    });
-
-    it('routes uploads/deletes through Cloudinary when enabled, persists ProductImage publicId, & falls back to local when disabled', async () => {
-      const destroyedIds = [];
-      let cloudCounter = 0;
-
-      setCloudinaryClientOverride({
-        api: { ping: async () => ({ status: 'ok' }) },
-        uploader: {
-          upload: async (_filePath, opts) => {
-            cloudCounter += 1;
-            return {
-              public_id: `${opts.folder}/img_${cloudCounter}`,
-              secure_url: `https://res.cloudinary.com/${opts.cloud_name}/image/upload/v173300000${cloudCounter}/${opts.folder}/img_${cloudCounter}.png`,
-              width: 800,
-              height: 1000,
-              format: 'png',
-            };
-          },
-          destroy: async (publicId) => {
-            destroyedIds.push(publicId);
-            return { result: 'ok' };
-          },
-        },
-      });
-
-      // Single upload via Cloudinary
-      const singleUp = await request(app)
-        .post('/api/uploads/image')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .attach('image', VALID_1X1_PNG, { filename: 'look.png', contentType: 'image/png' });
-      expect(singleUp.status).toBe(201);
-      expect(singleUp.body.data.file.storageProvider).toBe('cloudinary');
-      expect(singleUp.body.data.file.url).toContain('https://res.cloudinary.com/laprimora-test-cloud/');
-      expect(singleUp.body.data.file.publicId).toBe('laprimora/atelier/img_1');
-
-      // Multiple upload via Cloudinary
-      const multiUp = await request(app)
-        .post('/api/uploads/images')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .attach('images', VALID_1X1_PNG, { filename: 'gallery1.png', contentType: 'image/png' })
-        .attach('images', VALID_1X1_PNG, { filename: 'gallery2.png', contentType: 'image/png' });
-      expect(multiUp.status).toBe(201);
-      expect(multiUp.body.data.files).toHaveLength(2);
-      expect(multiUp.body.data.files.every((f) => f.storageProvider === 'cloudinary')).toBe(true);
-
-      // Create product with uploaded Cloudinary image -> stores publicId & storageProvider cleanly
-      const cloudProd = await request(app)
-        .post('/api/products')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({
-          name: 'Cloudinary Silk Drape',
-          sku: 'CLD-SKU-01',
-          categoryId,
-          price: 3999,
-          status: 'Published',
-          images: [singleUp.body.data.file],
-          variants: [{ size: 'M', color: 'Ruby', sku: 'CLD-SKU-01-M', stock: 8 }],
-        });
-      expect(cloudProd.status).toBe(201);
-      expect(cloudProd.body.data.product.imageRecords[0].publicId).toBe('laprimora/atelier/img_1');
-      expect(cloudProd.body.data.product.imageRecords[0].storageProvider).toBe('cloudinary');
-
-      // Delete Cloudinary image via centralized delete endpoint
-      const delCloud = await request(app)
-        .post('/api/uploads/delete')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ publicId: 'laprimora/atelier/img_2', storageProvider: 'cloudinary' });
-      expect(delCloud.status).toBe(200);
-      expect(destroyedIds).toContain('laprimora/atelier/img_2');
-
-      // Disable Cloudinary -> status becomes Disabled & uploads fall back to local disk
-      const disableRes = await request(app)
-        .put('/api/settings/media/cloudinary')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ enabled: false });
-      expect(disableRes.status).toBe(200);
-      expect(disableRes.body.data.cloudinary.status).toBe('Disabled');
-
-      const localUp = await request(app)
-        .post('/api/uploads/image')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .attach('image', VALID_1X1_PNG, { filename: 'fallback.png', contentType: 'image/png' });
-      expect(localUp.status).toBe(201);
-      expect(localUp.body.data.file.storageProvider).toBe('local');
-      expect(localUp.body.data.file.url).toMatch(/^\/uploads\//);
-
-      // Local deletion deletes local file cleanly without invoking Cloudinary destroy
-      const beforeDestroyCount = destroyedIds.length;
-      const delLocal = await request(app)
-        .delete(`/api/uploads/${localUp.body.data.file.publicId}`)
-        .set('Authorization', `Bearer ${adminToken}`);
-      expect(delLocal.status).toBe(200);
-      expect(delLocal.body.data.storageProvider).toBe('local');
-      expect(destroyedIds.length).toBe(beforeDestroyCount);
-
-      // Existing Cloudinary product remains accessible
-      const checkProd = await request(app).get(`/api/products/${cloudProd.body.data.product.id}`);
-      expect(checkProd.status).toBe(200);
-      expect(checkProd.body.data.product.images[0]).toContain('https://res.cloudinary.com/');
-
-      resetCloudinaryClientOverride();
     });
   });
 });

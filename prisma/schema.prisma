@@ -218,6 +218,13 @@ enum SupportSenderType {
   bot
 }
 
+enum MediaCleanupStatus {
+  Pending
+  Completed
+  Failed
+  Skipped_Shared
+}
+
 // ============================================================================
 // A. AUTHENTICATION & USER MANAGEMENT
 // ============================================================================
@@ -412,11 +419,13 @@ model WalletTransaction {
 // ============================================================================
 
 model Category {
-  id          String   @id @default(uuid()) @db.Char(36)
-  name        String   @unique @db.VarChar(100)
-  slug        String   @unique @db.VarChar(120)
-  imageUrl    String?  @map("image_url") @db.Text
-  description String?  @db.Text
+  id                   String   @id @default(uuid()) @db.Char(36)
+  name                 String   @unique @db.VarChar(100)
+  slug                 String   @unique @db.VarChar(120)
+  imageUrl             String?  @map("image_url") @db.Text
+  imagePublicId        String?  @map("image_public_id") @db.VarChar(255)
+  imageStorageProvider String?  @map("image_storage_provider") @db.VarChar(30)
+  description          String?  @db.Text
   parentId    String?  @map("parent_id") @db.Char(36)
   isActive    Boolean  @default(true) @map("is_active")
   sortOrder   Int      @default(0) @map("sort_order")
@@ -432,11 +441,13 @@ model Category {
 }
 
 model Brand {
-  id          String   @id @default(uuid()) @db.Char(36)
-  name        String   @unique @db.VarChar(100)
-  slug        String   @unique @db.VarChar(120)
-  logoUrl     String?  @map("logo_url") @db.Text
-  description String?  @db.Text
+  id                  String   @id @default(uuid()) @db.Char(36)
+  name                String   @unique @db.VarChar(100)
+  slug                String   @unique @db.VarChar(120)
+  logoUrl             String?  @map("logo_url") @db.Text
+  logoPublicId        String?  @map("logo_public_id") @db.VarChar(255)
+  logoStorageProvider String?  @map("logo_storage_provider") @db.VarChar(30)
+  description         String?  @db.Text
   verified    Boolean  @default(true)
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
@@ -447,12 +458,14 @@ model Brand {
 }
 
 model Collection {
-  id          String   @id @default(uuid()) @db.Char(36)
-  title       String   @db.VarChar(150)
-  slug        String   @unique @db.VarChar(160)
-  badge       String?  @db.VarChar(60)
-  bannerUrl   String?  @map("banner_url") @db.Text
-  description String?  @db.Text
+  id                    String   @id @default(uuid()) @db.Char(36)
+  title                 String   @db.VarChar(150)
+  slug                  String   @unique @db.VarChar(160)
+  badge                 String?  @db.VarChar(60)
+  bannerUrl             String?  @map("banner_url") @db.Text
+  bannerPublicId        String?  @map("banner_public_id") @db.VarChar(255)
+  bannerStorageProvider String?  @map("banner_storage_provider") @db.VarChar(30)
+  description           String?  @db.Text
   isActive    Boolean  @default(true) @map("is_active")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
@@ -545,6 +558,7 @@ model ProductImage {
   url             String   @db.Text
   publicId        String?  @map("public_id") @db.VarChar(255)
   storageProvider String?  @map("storage_provider") @db.VarChar(30)
+  format          String?  @db.VarChar(30)
   altText         String?  @map("alt_text") @db.VarChar(200)
   colorTag        String?  @map("color_tag") @db.VarChar(60)
   isPrimary       Boolean  @default(false) @map("is_primary")
@@ -554,6 +568,7 @@ model ProductImage {
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade, onUpdate: Cascade)
 
   @@index([productId, sortOrder])
+  @@index([publicId])
   @@map("product_images")
 }
 
@@ -940,11 +955,13 @@ model CouponRedemption {
 }
 
 model Campaign {
-  id            String         @id @default(uuid()) @db.Char(36)
-  name          String         @db.VarChar(150)
-  description   String?        @db.Text
-  bannerUrl     String?        @map("banner_url") @db.Text
-  runTimeLabel  String?        @map("run_time_label") @db.VarChar(120)
+  id                    String         @id @default(uuid()) @db.Char(36)
+  name                  String         @db.VarChar(150)
+  description           String?        @db.Text
+  bannerUrl             String?        @map("banner_url") @db.Text
+  bannerPublicId        String?        @map("banner_public_id") @db.VarChar(255)
+  bannerStorageProvider String?        @map("banner_storage_provider") @db.VarChar(30)
+  runTimeLabel          String?        @map("run_time_label") @db.VarChar(120)
   startsAt      DateTime?      @map("starts_at")
   endsAt        DateTime?      @map("ends_at")
   productsCount Int            @default(0) @map("products_count")
@@ -1098,8 +1115,12 @@ model StoreSettings {
   storeTagline          String               @default("Style That Speaks Louder") @map("store_tagline") @db.VarChar(200)
   businessDescription   String?              @map("business_description") @db.Text
   storeUrl              String?              @default("https://laprimora.in") @map("store_url") @db.VarChar(255)
-  logoUrl               String?              @map("logo_url") @db.Text
-  faviconUrl            String?              @map("favicon_url") @db.Text
+  logoUrl                  String?              @map("logo_url") @db.Text
+  logoPublicId             String?              @map("logo_public_id") @db.VarChar(255)
+  logoStorageProvider      String?              @map("logo_storage_provider") @db.VarChar(30)
+  faviconUrl               String?              @map("favicon_url") @db.Text
+  faviconPublicId          String?              @map("favicon_public_id") @db.VarChar(255)
+  faviconStorageProvider   String?              @map("favicon_storage_provider") @db.VarChar(30)
   officialEmail         String?              @default("laprimoraclothing@gmail.com") @map("official_email") @db.VarChar(255)
   supportEmail          String?              @map("support_email") @db.VarChar(255)
   supportPhone          String?              @map("support_phone") @db.VarChar(30)
@@ -1247,4 +1268,30 @@ model AuditLog {
   @@index([entityType, entityId])
   @@index([action, createdAt])
   @@map("audit_logs")
+}
+
+// ============================================================================
+// N. MEDIA LIFECYCLE & ORPHAN CLEANUP TRACKING
+// ============================================================================
+
+model MediaCleanupTask {
+  id              String             @id @default(uuid()) @db.Char(36)
+  publicId        String             @map("public_id") @db.VarChar(255)
+  url             String?            @db.Text
+  storageProvider String             @default("cloudinary") @map("storage_provider") @db.VarChar(30)
+  resourceType    String             @default("image") @map("resource_type") @db.VarChar(30)
+  entityType      String?            @map("entity_type") @db.VarChar(60)
+  entityId        String?            @map("entity_id") @db.Char(36)
+  status          MediaCleanupStatus @default(Pending)
+  attempts        Int                @default(0)
+  lastError       String?            @map("last_error") @db.Text
+  nextRetryAt     DateTime?          @map("next_retry_at")
+  completedAt     DateTime?          @map("completed_at")
+  createdAt       DateTime           @default(now()) @map("created_at")
+  updatedAt       DateTime           @updatedAt @map("updated_at")
+
+  @@index([status, nextRetryAt])
+  @@index([publicId])
+  @@index([entityType, entityId])
+  @@map("media_cleanup_tasks")
 }

@@ -201,6 +201,16 @@ export const verifyRazorpayPayment = async (
         tx
       );
     }
+
+    await createNotification(
+      {
+        targetRole: 'Admin',
+        title: `Order #${order.orderNumber} Confirmed (Paid)`,
+        message: `₹${Number(order.totalAmount)} Razorpay payment verified (${razorpayPaymentId}).`,
+        type: 'order',
+      },
+      tx
+    );
   });
 
   await sendPaymentConfirmationEmail({
@@ -290,6 +300,22 @@ export const handleRazorpayWebhook = async (rawBody, signatureHeader) => {
         },
       }),
     ]);
+
+    if (paymentRecord.order.userId) {
+      await createNotification({
+        userId: paymentRecord.order.userId,
+        title: `Payment Received for #${paymentRecord.order.orderNumber}`,
+        message: `₹${Number(paymentRecord.order.totalAmount)} payment confirmed.`,
+        type: 'order',
+      }).catch(() => {});
+    }
+
+    await createNotification({
+      targetRole: 'Admin',
+      title: `Order #${paymentRecord.order.orderNumber} Confirmed (Paid)`,
+      message: `₹${Number(paymentRecord.order.totalAmount)} Razorpay webhook payment captured.`,
+      type: 'order',
+    }).catch(() => {});
 
     await sendPaymentConfirmationEmail({
       order: paymentRecord.order,
@@ -656,6 +682,16 @@ export const verifyUpiPayment = async (
         tx
       );
     }
+
+    await createNotification(
+      {
+        targetRole: 'Admin',
+        title: `Order #${order.orderNumber} Confirmed`,
+        message: `₹${Number(order.totalAmount)} UPI payment verified (UTR: ${finalRef}).`,
+        type: 'order',
+      },
+      tx
+    );
 
     await recordAuditLog(
       {

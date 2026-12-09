@@ -29,3 +29,11 @@ export const authRateLimiter = rateLimit({
   legacyHeaders: false,
   message: buildLimiterResponse('Too many authentication attempts. Please wait 15 minutes.'),
 });
+
+export const uploadRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: () => (env.NODE_ENV === 'production' ? 60 : 1000),
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: buildLimiterResponse('Too many upload requests. Please wait a few minutes and try again.'),
+});

@@ -22,11 +22,15 @@ const envSchema = z.object({
   RAZORPAY_KEY_ID: z.string().optional().default(''),
   RAZORPAY_KEY_SECRET: z.string().optional().default(''),
 
-  CLOUDINARY_CLOUD_NAME: z.string().optional().default(''),
-  CLOUDINARY_API_KEY: z.string().optional().default(''),
-  CLOUDINARY_API_SECRET: z.string().optional().default(''),
-  ENCRYPTION_MASTER_KEY: z.string().optional().default(''),
-  CLOUDINARY_ENCRYPTION_KEY: z.string().optional().default(''),
+  CLOUDINARY_CLOUD_NAME: z.string().trim().optional().default(''),
+  CLOUDINARY_API_KEY: z.string().trim().optional().default(''),
+  CLOUDINARY_API_SECRET: z.string().trim().optional().default(''),
+  CLOUDINARY_FOLDER: z
+    .string()
+    .trim()
+    .optional()
+    .default('la-primora')
+    .transform((v) => (v ? v.replace(/^\/+|\/+$/g, '') : 'la-primora')),
 
   EMAIL_HOST: z.string().optional().default(''),
   EMAIL_PORT: z.string().optional().default(''),
@@ -64,6 +68,34 @@ if (parsed.data.NODE_ENV === 'production') {
     process.exit(1);
   }
 }
+
+const cloudinaryRequiredKeys = [
+  'CLOUDINARY_CLOUD_NAME',
+  'CLOUDINARY_API_KEY',
+  'CLOUDINARY_API_SECRET',
+];
+const presentCloudinaryKeys = cloudinaryRequiredKeys.filter((k) => Boolean(parsed.data[k]));
+const missingCloudinaryKeys = cloudinaryRequiredKeys.filter((k) => !parsed.data[k]);
+const isCloudinaryConfigured = missingCloudinaryKeys.length === 0;
+const isCloudinaryIncomplete =
+  presentCloudinaryKeys.length > 0 && missingCloudinaryKeys.length > 0;
+
+if (isCloudinaryIncomplete) {
+  const msg = `Incomplete Cloudinary configuration. Missing: ${missingCloudinaryKeys.join(', ')}`;
+  if (parsed.data.NODE_ENV === 'production') {
+    console.error(msg);
+    process.exit(1);
+  } else if (parsed.data.NODE_ENV !== 'test') {
+    console.warn(`[Env Warning] ${msg}`);
+  }
+}
+
+export const cloudinaryEnvStatus = Object.freeze({
+  configured: isCloudinaryConfigured,
+  incomplete: isCloudinaryIncomplete,
+  missingKeys: Object.freeze(missingCloudinaryKeys),
+  folder: parsed.data.CLOUDINARY_FOLDER,
+});
 
 export const env = Object.freeze(parsed.data);
 export default env;

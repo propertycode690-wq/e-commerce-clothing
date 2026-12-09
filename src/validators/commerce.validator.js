@@ -158,6 +158,8 @@ export const createCampaignSchema = {
     description: z.string().trim().max(2000).optional(),
     bannerUrl: z.string().trim().nullable().optional(),
     banner: z.string().trim().nullable().optional(),
+    bannerPublicId: z.string().trim().max(255).nullable().optional(),
+    bannerStorageProvider: z.enum(['cloudinary', 'local', 'external']).nullable().optional(),
     runTimeLabel: z.string().trim().max(120).optional(),
     runTime: z.string().trim().max(120).optional(),
     startsAt: z.coerce.date().optional(),

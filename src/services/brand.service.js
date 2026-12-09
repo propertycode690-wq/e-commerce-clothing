@@ -2,6 +2,11 @@ import { prisma } from '../config/database.js';
 import { ApiError } from '../utils/ApiError.js';
 import { slugify } from '../utils/formatters.js';
 import { recordAuditLog } from './audit.service.js';
+import {
+  enqueueMediaCleanupTasks,
+  isLocalUploadPath,
+  processMediaCleanupTasks,
+} from './mediaLifecycle.service.js';
 
 const formatBrand = (brand) => ({
   id: brand.id,
@@ -10,6 +15,8 @@ const formatBrand = (brand) => ({
   slug: brand.slug,
   logo: brand.logoUrl || null,
   logoUrl: brand.logoUrl || null,
+  logoPublicId: brand.logoPublicId || null,
+  logoStorageProvider: brand.logoStorageProvider || null,
   description: brand.description || '',
   verified: brand.verified,
   productsCount: brand._count?.products ?? 0,
@@ -53,11 +60,15 @@ export const createBrand = async (input, actorUser) => {
     });
   }
 
+  const nextLogoUrl = input.logoUrl || input.logo || null;
   const brand = await prisma.brand.create({
     data: {
       name: input.name.trim(),
       slug,
-      logoUrl: input.logoUrl || input.logo || null,
+      logoUrl: nextLogoUrl,
+      logoPublicId: input.logoPublicId || null,
+      logoStorageProvider:
+        input.logoStorageProvider || (isLocalUploadPath(nextLogoUrl) ? 'local' : null),
       description: input.description || null,
       verified: input.verified !== undefined ? Boolean(input.verified) : true,
     },
@@ -99,27 +110,82 @@ export const updateBrand = async (id, input, actorUser) => {
     }
   }
 
-  const brand = await prisma.brand.update({
-    where: { id },
-    data: {
-      ...(input.name !== undefined ? { name: input.name.trim() } : {}),
-      ...(nextSlug !== undefined ? { slug: nextSlug } : {}),
-      ...(input.logoUrl !== undefined || input.logo !== undefined
-        ? { logoUrl: input.logoUrl ?? input.logo ?? null }
-        : {}),
-      ...(input.description !== undefined ? { description: input.description } : {}),
-      ...(input.verified !== undefined ? { verified: Boolean(input.verified) } : {}),
-    },
-    include: { _count: { select: { products: true } } },
+  const hasLogoChange = input.logoUrl !== undefined || input.logo !== undefined;
+  const nextLogoUrl = hasLogoChange ? (input.logoUrl ?? input.logo ?? null) : existing.logoUrl;
+  const nextLogoPublicId =
+    input.logoPublicId !== undefined
+      ? input.logoPublicId
+      : hasLogoChange && nextLogoUrl !== existing.logoUrl
+      ? null
+      : existing.logoPublicId;
+  const nextLogoStorageProvider =
+    input.logoStorageProvider !== undefined
+      ? input.logoStorageProvider
+      : hasLogoChange && nextLogoUrl !== existing.logoUrl
+      ? (isLocalUploadPath(nextLogoUrl) ? 'local' : null)
+      : existing.logoStorageProvider;
+
+  const isReplacingLogo =
+    hasLogoChange &&
+    existing.logoUrl &&
+    existing.logoUrl !== nextLogoUrl &&
+    (!nextLogoPublicId || nextLogoPublicId !== existing.logoPublicId);
+
+  let cleanupTaskIds = [];
+  const brand = await prisma.$transaction(async (tx) => {
+    const row = await tx.brand.update({
+      where: { id },
+      data: {
+        ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+        ...(nextSlug !== undefined ? { slug: nextSlug } : {}),
+        ...(hasLogoChange
+          ? {
+              logoUrl: nextLogoUrl,
+              logoPublicId: nextLogoPublicId,
+              logoStorageProvider: nextLogoStorageProvider,
+            }
+          : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.verified !== undefined ? { verified: Boolean(input.verified) } : {}),
+      },
+      include: { _count: { select: { products: true } } },
+    });
+
+    if (isReplacingLogo) {
+      cleanupTaskIds = await enqueueMediaCleanupTasks(
+        tx,
+        [
+          {
+            url: existing.logoUrl,
+            publicId: existing.logoPublicId,
+            storageProvider: existing.logoStorageProvider,
+          },
+        ],
+        { entityType: 'Brand', entityId: id }
+      );
+    }
+
+    await recordAuditLog(
+      {
+        actorUserId: actorUser?.id || null,
+        action: 'BRAND_UPDATED',
+        entityType: 'Brand',
+        entityId: row.id,
+        summary: `Updated brand "${row.name}"`,
+      },
+      tx
+    );
+
+    return row;
   });
 
-  await recordAuditLog({
-    actorUserId: actorUser?.id || null,
-    action: 'BRAND_UPDATED',
-    entityType: 'Brand',
-    entityId: brand.id,
-    summary: `Updated brand "${brand.name}"`,
-  });
+  if (cleanupTaskIds.length > 0) {
+    try {
+      await processMediaCleanupTasks(cleanupTaskIds);
+    } catch {
+      // Pending cleanup remains tracked
+    }
+  }
 
   return formatBrand(brand);
 };
@@ -139,13 +205,41 @@ export const deleteBrand = async (id, actorUser) => {
     });
   }
 
-  await prisma.brand.delete({ where: { id } });
+  let cleanupTaskIds = [];
+  await prisma.$transaction(async (tx) => {
+    if (existing.logoUrl || existing.logoPublicId) {
+      cleanupTaskIds = await enqueueMediaCleanupTasks(
+        tx,
+        [
+          {
+            url: existing.logoUrl,
+            publicId: existing.logoPublicId,
+            storageProvider: existing.logoStorageProvider,
+          },
+        ],
+        { entityType: 'Brand', entityId: id }
+      );
+    }
 
-  await recordAuditLog({
-    actorUserId: actorUser?.id || null,
-    action: 'BRAND_DELETED',
-    entityType: 'Brand',
-    entityId: id,
-    summary: `Deleted brand "${existing.name}"`,
+    await tx.brand.delete({ where: { id } });
+
+    await recordAuditLog(
+      {
+        actorUserId: actorUser?.id || null,
+        action: 'BRAND_DELETED',
+        entityType: 'Brand',
+        entityId: id,
+        summary: `Deleted brand "${existing.name}"`,
+      },
+      tx
+    );
   });
+
+  if (cleanupTaskIds.length > 0) {
+    try {
+      await processMediaCleanupTasks(cleanupTaskIds);
+    } catch {
+      // Pending cleanup remains tracked
+    }
+  }
 };

@@ -2,6 +2,11 @@ import { prisma } from '../config/database.js';
 import { ApiError } from '../utils/ApiError.js';
 import { slugify } from '../utils/formatters.js';
 import { recordAuditLog } from './audit.service.js';
+import {
+  enqueueMediaCleanupTasks,
+  isLocalUploadPath,
+  processMediaCleanupTasks,
+} from './mediaLifecycle.service.js';
 
 const formatCategory = (cat) => {
   const fallbackImage = cat.products?.[0]?.images?.[0]?.url || null;
@@ -12,6 +17,8 @@ const formatCategory = (cat) => {
     slug: cat.slug,
     image: cat.imageUrl || fallbackImage,
     imageUrl: cat.imageUrl || null,
+    imagePublicId: cat.imagePublicId || null,
+    imageStorageProvider: cat.imageStorageProvider || null,
     description: cat.description || '',
     parentId: cat.parentId || null,
     parent: cat.parent ? { id: cat.parent.id, name: cat.parent.name, slug: cat.parent.slug } : null,
@@ -128,13 +135,20 @@ export const createCategory = async (input, actorUser) => {
     await assertNoCircularParent(null, input.parentId);
   }
 
+  const nextImageUrl = input.imageUrl || input.image || null;
+  const nextImagePublicId = input.imagePublicId || null;
+  const nextImageStorageProvider =
+    input.imageStorageProvider || (isLocalUploadPath(nextImageUrl) ? 'local' : null);
+
   const created = await prisma.$transaction(async (tx) => {
     const cat = await tx.category.create({
       data: {
         name: input.name.trim(),
         slug,
         description: input.description || null,
-        imageUrl: input.imageUrl || input.image || null,
+        imageUrl: nextImageUrl,
+        imagePublicId: nextImagePublicId,
+        imageStorageProvider: nextImageStorageProvider,
         parentId: input.parentId || null,
         isActive: input.isActive !== undefined ? Boolean(input.isActive) : true,
         sortOrder: Number(input.sortOrder) || 0,
@@ -191,32 +205,87 @@ export const updateCategory = async (id, input, actorUser) => {
     await assertNoCircularParent(id, input.parentId);
   }
 
-  const updated = await prisma.category.update({
-    where: { id },
-    data: {
-      ...(input.name !== undefined ? { name: input.name.trim() } : {}),
-      ...(nextSlug !== undefined ? { slug: nextSlug } : {}),
-      ...(input.description !== undefined ? { description: input.description } : {}),
-      ...(input.imageUrl !== undefined || input.image !== undefined
-        ? { imageUrl: input.imageUrl ?? input.image ?? null }
-        : {}),
-      ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
-      ...(input.isActive !== undefined ? { isActive: Boolean(input.isActive) } : {}),
-      ...(input.sortOrder !== undefined ? { sortOrder: Number(input.sortOrder) } : {}),
-    },
-    include: {
-      parent: { select: { id: true, name: true, slug: true } },
-      _count: { select: { products: true } },
-    },
+  const hasImageChange = input.imageUrl !== undefined || input.image !== undefined;
+  const nextImageUrl = hasImageChange ? (input.imageUrl ?? input.image ?? null) : existing.imageUrl;
+  const nextImagePublicId =
+    input.imagePublicId !== undefined
+      ? input.imagePublicId
+      : hasImageChange && nextImageUrl !== existing.imageUrl
+      ? null
+      : existing.imagePublicId;
+  const nextImageStorageProvider =
+    input.imageStorageProvider !== undefined
+      ? input.imageStorageProvider
+      : hasImageChange && nextImageUrl !== existing.imageUrl
+      ? (isLocalUploadPath(nextImageUrl) ? 'local' : null)
+      : existing.imageStorageProvider;
+
+  const isReplacingAsset =
+    hasImageChange &&
+    existing.imageUrl &&
+    existing.imageUrl !== nextImageUrl &&
+    (!nextImagePublicId || nextImagePublicId !== existing.imagePublicId);
+
+  let cleanupTaskIds = [];
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.category.update({
+      where: { id },
+      data: {
+        ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+        ...(nextSlug !== undefined ? { slug: nextSlug } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(hasImageChange
+          ? {
+              imageUrl: nextImageUrl,
+              imagePublicId: nextImagePublicId,
+              imageStorageProvider: nextImageStorageProvider,
+            }
+          : {}),
+        ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
+        ...(input.isActive !== undefined ? { isActive: Boolean(input.isActive) } : {}),
+        ...(input.sortOrder !== undefined ? { sortOrder: Number(input.sortOrder) } : {}),
+      },
+      include: {
+        parent: { select: { id: true, name: true, slug: true } },
+        _count: { select: { products: true } },
+      },
+    });
+
+    if (isReplacingAsset) {
+      cleanupTaskIds = await enqueueMediaCleanupTasks(
+        tx,
+        [
+          {
+            url: existing.imageUrl,
+            publicId: existing.imagePublicId,
+            storageProvider: existing.imageStorageProvider,
+          },
+        ],
+        { entityType: 'Category', entityId: id }
+      );
+    }
+
+    await recordAuditLog(
+      {
+        actorUserId: actorUser?.id || null,
+        action: 'CATEGORY_UPDATED',
+        entityType: 'Category',
+        entityId: row.id,
+        summary: `Updated category "${row.name}"`,
+      },
+      tx
+    );
+
+    return row;
   });
 
-  await recordAuditLog({
-    actorUserId: actorUser?.id || null,
-    action: 'CATEGORY_UPDATED',
-    entityType: 'Category',
-    entityId: updated.id,
-    summary: `Updated category "${updated.name}"`,
-  });
+  if (cleanupTaskIds.length > 0) {
+    try {
+      await processMediaCleanupTasks(cleanupTaskIds);
+    } catch {
+      // Pending cleanup remains tracked
+    }
+  }
 
   return formatCategory(updated);
 };
@@ -247,13 +316,41 @@ export const deleteCategory = async (id, actorUser) => {
     );
   }
 
-  await prisma.category.delete({ where: { id } });
+  let cleanupTaskIds = [];
+  await prisma.$transaction(async (tx) => {
+    if (existing.imageUrl || existing.imagePublicId) {
+      cleanupTaskIds = await enqueueMediaCleanupTasks(
+        tx,
+        [
+          {
+            url: existing.imageUrl,
+            publicId: existing.imagePublicId,
+            storageProvider: existing.imageStorageProvider,
+          },
+        ],
+        { entityType: 'Category', entityId: id }
+      );
+    }
 
-  await recordAuditLog({
-    actorUserId: actorUser?.id || null,
-    action: 'CATEGORY_DELETED',
-    entityType: 'Category',
-    entityId: id,
-    summary: `Deleted category "${existing.name}"`,
+    await tx.category.delete({ where: { id } });
+
+    await recordAuditLog(
+      {
+        actorUserId: actorUser?.id || null,
+        action: 'CATEGORY_DELETED',
+        entityType: 'Category',
+        entityId: id,
+        summary: `Deleted category "${existing.name}"`,
+      },
+      tx
+    );
   });
+
+  if (cleanupTaskIds.length > 0) {
+    try {
+      await processMediaCleanupTasks(cleanupTaskIds);
+    } catch {
+      // Pending cleanup remains tracked
+    }
+  }
 };

@@ -1,7 +1,8 @@
 import { prisma } from '../config/database.js';
 import { ApiError } from '../utils/ApiError.js';
-import { INTERNAL_ROLES } from '../utils/constants.js';
+import { INTERNAL_ROLES, ROLES } from '../utils/constants.js';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination.js';
+import { createNotification } from './notification.service.js';
 
 const TICKET_INCLUDE = {
   user: { select: { id: true, name: true, email: true } },
@@ -34,6 +35,13 @@ export const submitContactRequest = async (input, user = null) => {
     },
     include: TICKET_INCLUDE,
   });
+
+  await createNotification({
+    targetRole: ROLES.ADMIN,
+    title: `Support Ticket ${ticket.ticketNumber}`,
+    message: `${ticket.subject} (${ticket.priority}) received from ${input.name?.trim() || user?.name || input.email || 'Guest'}.`,
+    type: 'system',
+  }).catch(() => {});
 
   return ticket;
 };
@@ -138,6 +146,22 @@ export const addTicketMessage = async (ticketId, user, messageText) => {
     },
   });
 
+  if (isInternal && ticket.userId) {
+    await createNotification({
+      userId: ticket.userId,
+      title: `Support Reply: ${ticket.ticketNumber}`,
+      message: `Our concierge replied to "${ticket.subject}".`,
+      type: 'system',
+    }).catch(() => {});
+  } else if (!isInternal) {
+    await createNotification({
+      targetRole: ROLES.ADMIN,
+      title: `Ticket Reply: ${ticket.ticketNumber}`,
+      message: `${user.name} replied on "${ticket.subject}".`,
+      type: 'system',
+    }).catch(() => {});
+  }
+
   return message;
 };
 
@@ -147,7 +171,7 @@ export const updateTicket = async (ticketId, input) => {
     throw new ApiError(404, 'Support ticket not found', { code: 'TICKET_NOT_FOUND' });
   }
 
-  return prisma.supportTicket.update({
+  const updated = await prisma.supportTicket.update({
     where: { id: ticketId },
     data: {
       ...(input.status !== undefined ? { status: input.status } : {}),
@@ -155,4 +179,15 @@ export const updateTicket = async (ticketId, input) => {
     },
     include: TICKET_INCLUDE,
   });
+
+  if (updated.userId && input.status && input.status !== existing.status) {
+    await createNotification({
+      userId: updated.userId,
+      title: `Ticket ${updated.ticketNumber}: ${String(input.status).replace('_', ' ')}`,
+      message: `Status updated for "${updated.subject}".`,
+      type: 'system',
+    }).catch(() => {});
+  }
+
+  return updated;
 };

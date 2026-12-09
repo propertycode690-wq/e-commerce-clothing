@@ -2,7 +2,6 @@ import * as bulkProductService from '../services/bulkProduct.service.js';
 import * as productService from '../services/product.service.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { generateBulkTemplateFile } from '../utils/bulkSpreadsheet.js';
 
 export const listProducts = asyncHandler(async (req, res) => {
   const result = await productService.listProducts(req.query, req.user);
@@ -49,70 +48,30 @@ export const deleteProduct = asyncHandler(async (req, res) => {
 });
 
 export const getBulkMeta = asyncHandler(async (_req, res) => {
-  const meta = await bulkProductService.getBulkUploadMetadata();
-  return ApiResponse.send(res, 200, 'Bulk upload metadata retrieved successfully', meta);
+  const meta = await bulkProductService.getBulkMeta();
+  return ApiResponse.send(res, 200, 'Bulk upload metadata retrieved', meta);
 });
 
 export const downloadBulkTemplate = asyncHandler(async (req, res) => {
-  const meta = await bulkProductService.getBulkUploadMetadata();
-  const format = req.query.format || 'xlsx';
-  const file = await generateBulkTemplateFile({
-    format,
-    categories: meta.categories,
-    brands: meta.brands,
-  });
-
-  res.setHeader('Content-Type', file.contentType);
-  res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  return res.status(200).send(file.buffer);
+  const format = String(req.query?.format || 'csv').toLowerCase();
+  const csv = await bulkProductService.getBulkTemplateCsv();
+  const ext = format === 'xlsx' ? 'csv' : 'csv';
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="laprimora-bulk-products-template.${ext}"`);
+  return res.status(200).send(csv);
 });
 
 export const previewBulkFile = asyncHandler(async (req, res) => {
-  const parseJsonObj = (raw) => {
-    if (!raw) return {};
-    if (typeof raw === 'object') return raw;
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return {};
-    }
-  };
-
-  const result = await bulkProductService.previewBulkProductsFromFile({
-    file: req.file,
-    categoryOverrides: parseJsonObj(req.body?.categoryOverrides),
-    rowImageOverrides: parseJsonObj(req.body?.rowImageOverrides),
-    uploadedMediaMap: parseJsonObj(req.body?.uploadedMediaMap),
-  });
-
-  return ApiResponse.send(res, 200, 'Bulk file parsed and validated successfully', result);
+  const data = await bulkProductService.previewBulkSpreadsheet(req.file, req.body);
+  return ApiResponse.send(res, 200, 'Bulk file parsed and validated', data);
 });
 
 export const previewBulkRows = asyncHandler(async (req, res) => {
-  const result = await bulkProductService.evaluateBulkRows({
-    parsedRows: req.body.rows,
-    categoryOverrides: req.body.categoryOverrides || {},
-    rowImageOverrides: req.body.rowImageOverrides || {},
-    uploadedMediaMap: req.body.uploadedMediaMap || {},
-  });
-
-  return ApiResponse.send(res, 200, 'Bulk rows validated successfully', result);
+  const data = await bulkProductService.previewBulkRows(req.body);
+  return ApiResponse.send(res, 200, 'Bulk rows revalidated', data);
 });
 
 export const importBulkProducts = asyncHandler(async (req, res) => {
-  const result = await bulkProductService.importBulkProducts(
-    {
-      file: req.file || null,
-      rows: req.body.rows || null,
-      categoryOverrides: req.body.categoryOverrides || {},
-      rowImageOverrides: req.body.rowImageOverrides || {},
-      uploadedMediaMap: req.body.uploadedMediaMap || {},
-      idempotencyKey: req.body.idempotencyKey || req.headers['x-idempotency-key'] || null,
-      batchSize: req.body.batchSize,
-    },
-    req.user
-  );
-
-  return ApiResponse.send(res, 200, 'Bulk product import processed', result);
+  const data = await bulkProductService.importBulkProducts(req.body, req.user);
+  return ApiResponse.send(res, 200, 'Bulk product import completed', data);
 });

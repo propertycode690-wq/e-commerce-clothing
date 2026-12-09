@@ -2,6 +2,11 @@ import { prisma } from '../config/database.js';
 import { ApiError } from '../utils/ApiError.js';
 import { slugify } from '../utils/formatters.js';
 import { recordAuditLog } from './audit.service.js';
+import {
+  enqueueMediaCleanupTasks,
+  isLocalUploadPath,
+  processMediaCleanupTasks,
+} from './mediaLifecycle.service.js';
 
 const formatCollection = (col) => ({
   id: col.id,
@@ -11,6 +16,8 @@ const formatCollection = (col) => ({
   badge: col.badge || '',
   banner: col.bannerUrl || null,
   bannerUrl: col.bannerUrl || null,
+  bannerPublicId: col.bannerPublicId || null,
+  bannerStorageProvider: col.bannerStorageProvider || null,
   description: col.description || '',
   isActive: col.isActive,
   productsCount: col._count?.collectionProducts ?? col.collectionProducts?.length ?? 0,
@@ -92,12 +99,16 @@ export const createCollection = async (input, actorUser) => {
     });
   }
 
+  const nextBannerUrl = input.bannerUrl || input.banner || null;
   const col = await prisma.collection.create({
     data: {
       title: input.title.trim(),
       slug,
       badge: input.badge || null,
-      bannerUrl: input.bannerUrl || input.banner || null,
+      bannerUrl: nextBannerUrl,
+      bannerPublicId: input.bannerPublicId || null,
+      bannerStorageProvider:
+        input.bannerStorageProvider || (isLocalUploadPath(nextBannerUrl) ? 'local' : null),
       description: input.description || null,
       isActive: input.isActive !== undefined ? Boolean(input.isActive) : true,
     },
@@ -133,28 +144,83 @@ export const updateCollection = async (id, input, actorUser) => {
     }
   }
 
-  const col = await prisma.collection.update({
-    where: { id },
-    data: {
-      ...(input.title !== undefined ? { title: input.title.trim() } : {}),
-      ...(nextSlug !== undefined ? { slug: nextSlug } : {}),
-      ...(input.badge !== undefined ? { badge: input.badge } : {}),
-      ...(input.bannerUrl !== undefined || input.banner !== undefined
-        ? { bannerUrl: input.bannerUrl ?? input.banner ?? null }
-        : {}),
-      ...(input.description !== undefined ? { description: input.description } : {}),
-      ...(input.isActive !== undefined ? { isActive: Boolean(input.isActive) } : {}),
-    },
-    include: { _count: { select: { collectionProducts: true } } },
+  const hasBannerChange = input.bannerUrl !== undefined || input.banner !== undefined;
+  const nextBannerUrl = hasBannerChange ? (input.bannerUrl ?? input.banner ?? null) : existing.bannerUrl;
+  const nextBannerPublicId =
+    input.bannerPublicId !== undefined
+      ? input.bannerPublicId
+      : hasBannerChange && nextBannerUrl !== existing.bannerUrl
+      ? null
+      : existing.bannerPublicId;
+  const nextBannerStorageProvider =
+    input.bannerStorageProvider !== undefined
+      ? input.bannerStorageProvider
+      : hasBannerChange && nextBannerUrl !== existing.bannerUrl
+      ? (isLocalUploadPath(nextBannerUrl) ? 'local' : null)
+      : existing.bannerStorageProvider;
+
+  const isReplacingBanner =
+    hasBannerChange &&
+    existing.bannerUrl &&
+    existing.bannerUrl !== nextBannerUrl &&
+    (!nextBannerPublicId || nextBannerPublicId !== existing.bannerPublicId);
+
+  let cleanupTaskIds = [];
+  const col = await prisma.$transaction(async (tx) => {
+    const row = await tx.collection.update({
+      where: { id },
+      data: {
+        ...(input.title !== undefined ? { title: input.title.trim() } : {}),
+        ...(nextSlug !== undefined ? { slug: nextSlug } : {}),
+        ...(input.badge !== undefined ? { badge: input.badge } : {}),
+        ...(hasBannerChange
+          ? {
+              bannerUrl: nextBannerUrl,
+              bannerPublicId: nextBannerPublicId,
+              bannerStorageProvider: nextBannerStorageProvider,
+            }
+          : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.isActive !== undefined ? { isActive: Boolean(input.isActive) } : {}),
+      },
+      include: { _count: { select: { collectionProducts: true } } },
+    });
+
+    if (isReplacingBanner) {
+      cleanupTaskIds = await enqueueMediaCleanupTasks(
+        tx,
+        [
+          {
+            url: existing.bannerUrl,
+            publicId: existing.bannerPublicId,
+            storageProvider: existing.bannerStorageProvider,
+          },
+        ],
+        { entityType: 'Collection', entityId: id }
+      );
+    }
+
+    await recordAuditLog(
+      {
+        actorUserId: actorUser?.id || null,
+        action: 'COLLECTION_UPDATED',
+        entityType: 'Collection',
+        entityId: row.id,
+        summary: `Updated collection "${row.title}"`,
+      },
+      tx
+    );
+
+    return row;
   });
 
-  await recordAuditLog({
-    actorUserId: actorUser?.id || null,
-    action: 'COLLECTION_UPDATED',
-    entityType: 'Collection',
-    entityId: col.id,
-    summary: `Updated collection "${col.title}"`,
-  });
+  if (cleanupTaskIds.length > 0) {
+    try {
+      await processMediaCleanupTasks(cleanupTaskIds);
+    } catch {
+      // Pending cleanup remains tracked
+    }
+  }
 
   return formatCollection(col);
 };
@@ -165,15 +231,43 @@ export const deleteCollection = async (id, actorUser) => {
     throw new ApiError(404, 'Collection not found', { code: 'COLLECTION_NOT_FOUND' });
   }
 
-  await prisma.collection.delete({ where: { id } });
+  let cleanupTaskIds = [];
+  await prisma.$transaction(async (tx) => {
+    if (existing.bannerUrl || existing.bannerPublicId) {
+      cleanupTaskIds = await enqueueMediaCleanupTasks(
+        tx,
+        [
+          {
+            url: existing.bannerUrl,
+            publicId: existing.bannerPublicId,
+            storageProvider: existing.bannerStorageProvider,
+          },
+        ],
+        { entityType: 'Collection', entityId: id }
+      );
+    }
 
-  await recordAuditLog({
-    actorUserId: actorUser?.id || null,
-    action: 'COLLECTION_DELETED',
-    entityType: 'Collection',
-    entityId: id,
-    summary: `Deleted collection "${existing.title}"`,
+    await tx.collection.delete({ where: { id } });
+
+    await recordAuditLog(
+      {
+        actorUserId: actorUser?.id || null,
+        action: 'COLLECTION_DELETED',
+        entityType: 'Collection',
+        entityId: id,
+        summary: `Deleted collection "${existing.title}"`,
+      },
+      tx
+    );
   });
+
+  if (cleanupTaskIds.length > 0) {
+    try {
+      await processMediaCleanupTasks(cleanupTaskIds);
+    } catch {
+      // Pending cleanup remains tracked
+    }
+  }
 };
 
 export const addProductsToCollection = async (collectionId, productIds = []) => {

@@ -15,8 +15,6 @@ import {
   verifyRefreshToken,
 } from '../../src/utils/jwt.js';
 import { buildPaginationMeta, parsePagination } from '../../src/utils/pagination.js';
-import { decryptSecret, encryptSecret, maskCredential } from '../../src/utils/encryption.js';
-import { extractCloudinaryPublicId } from '../../src/services/cloudinary.service.js';
 
 describe('Backend core utilities', () => {
   it('constructs ApiError with statusCode, code, and details', () => {
@@ -86,25 +84,5 @@ describe('Backend core utilities', () => {
       hasNextPage: true,
       hasPrevPage: true,
     });
-  });
-
-  it('encrypts, decrypts, and masks credentials using AES-256-GCM and rejects tampering', () => {
-    const encrypted = encryptSecret('super_secret_cloudinary_key_99');
-    expect(encrypted).toMatch(/^enc:v1:/);
-    expect(encrypted).not.toContain('super_secret_cloudinary_key_99');
-    expect(decryptSecret(encrypted)).toBe('super_secret_cloudinary_key_99');
-    expect(maskCredential('1234567890abcd')).toBe('••••••••abcd');
-
-    const tampered = `${encrypted.slice(0, -2)}AA`;
-    expect(() => decryptSecret(tampered)).toThrow();
-  });
-
-  it('extracts Cloudinary public_id safely from secure URLs only', () => {
-    expect(
-      extractCloudinaryPublicId(
-        'https://res.cloudinary.com/demo-cloud/image/upload/v1732981234/laprimora/sample_look.webp'
-      )
-    ).toBe('laprimora/sample_look');
-    expect(extractCloudinaryPublicId('/uploads/local-file.png')).toBeNull();
   });
 });

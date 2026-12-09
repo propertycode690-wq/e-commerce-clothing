@@ -86,9 +86,13 @@ const imageEntrySchema = z.union([
   z.string().trim().min(1),
   z.object({
     url: z.string().trim().min(1),
-    colorTag: z.string().trim().max(60).nullable().optional(),
     publicId: z.string().trim().max(255).nullable().optional(),
-    storageProvider: z.string().trim().max(30).nullable().optional(),
+    storageProvider: z.enum(['cloudinary', 'local', 'external']).nullable().optional(),
+    format: z.string().trim().max(30).nullable().optional(),
+    altText: z.string().trim().max(200).nullable().optional(),
+    colorTag: z.string().trim().max(60).nullable().optional(),
+    isPrimary: z.boolean().optional(),
+    sortOrder: z.coerce.number().int().nonnegative().optional(),
   }),
 ]);
 
@@ -137,51 +141,4 @@ export const updateProductSchema = {
     id: z.string().trim().min(1),
   }),
   body: createProductSchema.body.partial(),
-};
-
-export const bulkTemplateQuerySchema = {
-  query: z.object({
-    format: z.enum(['xlsx', 'csv']).default('xlsx'),
-  }),
-};
-
-const parseJsonObjectIfString = (val) => {
-  if (val === undefined || val === null || val === '') return undefined;
-  if (typeof val === 'string') {
-    try {
-      return JSON.parse(val);
-    } catch {
-      return val;
-    }
-  }
-  return val;
-};
-
-export const bulkPreviewRowsSchema = {
-  body: z.object({
-    rows: z.array(z.any()).min(1).max(500),
-    categoryOverrides: z.record(z.string(), z.string()).optional(),
-    rowImageOverrides: z.record(z.string(), z.array(imageEntrySchema)).optional(),
-    uploadedMediaMap: z.record(z.string(), z.any()).optional(),
-  }),
-};
-
-export const bulkImportSchema = {
-  body: z.object({
-    rows: z.preprocess(parseJsonObjectIfString, z.array(z.any()).max(500).optional()),
-    categoryOverrides: z.preprocess(
-      parseJsonObjectIfString,
-      z.record(z.string(), z.string()).optional()
-    ),
-    rowImageOverrides: z.preprocess(
-      parseJsonObjectIfString,
-      z.record(z.string(), z.array(imageEntrySchema)).optional()
-    ),
-    uploadedMediaMap: z.preprocess(
-      parseJsonObjectIfString,
-      z.record(z.string(), z.any()).optional()
-    ),
-    idempotencyKey: optionalTrimmedString(120),
-    batchSize: z.coerce.number().int().min(1).max(50).optional(),
-  }),
 };

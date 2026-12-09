@@ -13,7 +13,7 @@ export const register = asyncHandler(async (req, res) => {
   res.cookie(
     authService.REFRESH_COOKIE_NAME,
     result.rawRefreshToken,
-    authService.getRefreshCookieOptions(false, req)
+    authService.getRefreshCookieOptions(false)
   );
 
   return ApiResponse.send(
@@ -33,7 +33,7 @@ export const login = asyncHandler(async (req, res) => {
   res.cookie(
     authService.REFRESH_COOKIE_NAME,
     result.rawRefreshToken,
-    authService.getRefreshCookieOptions(result.rememberMe, req)
+    authService.getRefreshCookieOptions(result.rememberMe)
   );
 
   return ApiResponse.send(res, 200, 'Login successful', {
@@ -49,7 +49,7 @@ export const refresh = asyncHandler(async (req, res) => {
   res.cookie(
     authService.REFRESH_COOKIE_NAME,
     result.rawRefreshToken,
-    authService.getRefreshCookieOptions(result.rememberMe, req)
+    authService.getRefreshCookieOptions(result.rememberMe)
   );
 
   return ApiResponse.send(res, 200, 'Session refreshed successfully', {
@@ -69,7 +69,7 @@ export const logout = asyncHandler(async (req, res) => {
 
   res.clearCookie(
     authService.REFRESH_COOKIE_NAME,
-    authService.getRefreshCookieOptions(false, req)
+    authService.getRefreshCookieOptions(false)
   );
 
   return ApiResponse.send(res, 200, 'Logged out successfully', null);
@@ -80,7 +80,7 @@ export const logoutAll = asyncHandler(async (req, res) => {
 
   res.clearCookie(
     authService.REFRESH_COOKIE_NAME,
-    authService.getRefreshCookieOptions(false, req)
+    authService.getRefreshCookieOptions(false)
   );
 
   return ApiResponse.send(res, 200, 'Logged out from all active sessions', null);
@@ -100,7 +100,7 @@ export const resetPassword = asyncHandler(async (req, res) => {
 
   res.clearCookie(
     authService.REFRESH_COOKIE_NAME,
-    authService.getRefreshCookieOptions(false, req)
+    authService.getRefreshCookieOptions(false)
   );
 
   return ApiResponse.send(
@@ -117,7 +117,7 @@ export const demoLogin = asyncHandler(async (req, res) => {
   res.cookie(
     authService.REFRESH_COOKIE_NAME,
     result.rawRefreshToken,
-    authService.getRefreshCookieOptions(false, req)
+    authService.getRefreshCookieOptions(false)
   );
 
   return ApiResponse.send(res, 200, 'Demo login successful', {

@@ -1,4 +1,3 @@
-import * as cloudinaryService from '../services/cloudinary.service.js';
 import * as settingsService from '../services/settings.service.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -16,6 +15,16 @@ export const getStoreSettings = asyncHandler(async (_req, res) => {
 export const getEmailStatus = asyncHandler(async (_req, res) => {
   const emailConfigStatus = await settingsService.getAdminEmailStatus();
   return ApiResponse.send(res, 200, 'Email configuration status retrieved', { emailConfigStatus });
+});
+
+export const getCloudinarySettings = asyncHandler(async (_req, res) => {
+  const cloudinary = await settingsService.getCloudinaryMediaSettings();
+  return ApiResponse.send(res, 200, 'Cloudinary media settings retrieved', { cloudinary });
+});
+
+export const testCloudinaryConnection = asyncHandler(async (_req, res) => {
+  const result = await settingsService.testCloudinaryMediaConnection();
+  return ApiResponse.send(res, 200, 'Cloudinary connection verified', { result });
 });
 
 export const updateStoreSettings = asyncHandler(async (req, res) => {
@@ -46,19 +55,4 @@ export const updateShippingSettings = asyncHandler(async (req, res) => {
 export const upsertCourier = asyncHandler(async (req, res) => {
   const courier = await settingsService.upsertCourier(req.body);
   return ApiResponse.send(res, 200, 'Courier configuration saved', { courier });
-});
-
-export const getCloudinarySettings = asyncHandler(async (_req, res) => {
-  const cloudinary = await cloudinaryService.getCloudinarySettingsStatus();
-  return ApiResponse.send(res, 200, 'Cloudinary media storage status retrieved', { cloudinary });
-});
-
-export const updateCloudinarySettings = asyncHandler(async (req, res) => {
-  const cloudinary = await cloudinaryService.updateCloudinarySettings(req.body, req.user);
-  return ApiResponse.send(res, 200, 'Cloudinary media storage configuration saved', { cloudinary });
-});
-
-export const testCloudinaryConnection = asyncHandler(async (req, res) => {
-  const result = await cloudinaryService.testCloudinaryConnection(req.body, req.user);
-  return ApiResponse.send(res, 200, result.message, { result });
 });

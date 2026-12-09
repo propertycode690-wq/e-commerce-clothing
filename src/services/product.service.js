@@ -1,53 +1,17 @@
 import { prisma } from '../config/database.js';
 import { ApiError } from '../utils/ApiError.js';
-import { INTERNAL_ROLES } from '../utils/constants.js';
+import { INTERNAL_ROLES, ROLES } from '../utils/constants.js';
 import { slugify } from '../utils/formatters.js';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination.js';
 import { recordAuditLog } from './audit.service.js';
-import { extractCloudinaryPublicId } from './cloudinary.service.js';
+import {
+  enqueueMediaCleanupTasks,
+  isLocalUploadPath,
+  processMediaCleanupTasks,
+} from './mediaLifecycle.service.js';
+import { createNotification, notifyUsersByRole } from './notification.service.js';
 
-const extractLocalUploadFilename = (url = '') => {
-  const trimmed = String(url).trim();
-  if (trimmed.startsWith('/uploads/')) {
-    return trimmed.slice('/uploads/'.length);
-  }
-  if (/^https?:\/\//i.test(trimmed)) {
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.pathname.startsWith('/uploads/')) {
-        return parsed.pathname.slice('/uploads/'.length);
-      }
-    } catch {
-      return null;
-    }
-  }
-  return null;
-};
-
-const buildProductImageRecord = (img, idx) => {
-  const url = (typeof img === 'string' ? img : img.url).trim();
-  const colorTag = typeof img === 'object' ? img.colorTag || null : null;
-  const inferredCloudId = extractCloudinaryPublicId(url);
-  const localFilename = extractLocalUploadFilename(url);
-  const publicId =
-    (typeof img === 'object' && img.publicId ? String(img.publicId).trim() : null) ||
-    inferredCloudId ||
-    localFilename;
-  const storageProvider =
-    (typeof img === 'object' && img.storageProvider ? String(img.storageProvider).trim() : null) ||
-    (inferredCloudId ? 'cloudinary' : localFilename ? 'local' : 'external');
-
-  return {
-    url,
-    publicId,
-    storageProvider,
-    colorTag,
-    isPrimary: idx === 0,
-    sortOrder: idx,
-  };
-};
-
-export const isValidImageRef = (url = '') => {
+const isValidImageRef = (url = '') => {
   const trimmed = String(url).trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('data:')) return false;
@@ -56,6 +20,55 @@ export const isValidImageRef = (url = '') => {
     trimmed.startsWith('https://') ||
     trimmed.startsWith('/uploads/')
   );
+};
+
+const normalizeProductImageEntries = (rawImages = [], existingImages = []) => {
+  const existingByPublicId = new Map();
+  const existingByUrl = new Map();
+  for (const img of existingImages) {
+    if (img.publicId) existingByPublicId.set(img.publicId, img);
+    if (img.url) existingByUrl.set(img.url, img);
+  }
+
+  return rawImages.map((img, idx) => {
+    const isObj = typeof img === 'object' && img !== null;
+    const url = (isObj ? img.url : img).trim();
+    const incomingPublicId = isObj && img.publicId ? String(img.publicId).trim() : null;
+    const matched =
+      (incomingPublicId ? existingByPublicId.get(incomingPublicId) : null) ||
+      existingByUrl.get(url) ||
+      null;
+
+    const publicId = incomingPublicId || matched?.publicId || null;
+    const storageProvider =
+      (isObj && img.storageProvider) ||
+      matched?.storageProvider ||
+      (isLocalUploadPath(url) ? 'local' : null);
+
+    return {
+      url,
+      publicId,
+      storageProvider,
+      format: (isObj && img.format) || matched?.format || null,
+      altText: (isObj && img.altText) || matched?.altText || null,
+      colorTag: (isObj && img.colorTag !== undefined ? img.colorTag : matched?.colorTag) || null,
+      isPrimary: idx === 0,
+      sortOrder: idx,
+    };
+  });
+};
+
+const collectRemovedProductImages = (existingImages = [], nextImages = []) => {
+  const keptPublicIds = new Set(nextImages.map((i) => i.publicId).filter(Boolean));
+  const keptUrls = new Set(nextImages.map((i) => i.url).filter(Boolean));
+
+  return existingImages.filter((oldImg) => {
+    if (oldImg.publicId && keptPublicIds.has(oldImg.publicId)) return false;
+    if (!oldImg.publicId && oldImg.url && keptUrls.has(oldImg.url)) return false;
+    // Also keep if same URL is retained even when publicId was null
+    if (oldImg.url && keptUrls.has(oldImg.url)) return false;
+    return true;
+  });
 };
 
 export const formatProduct = (p) => {
@@ -263,69 +276,15 @@ export const listProducts = async (query = {}, viewerUser = null) => {
   }
 
   if (query.targetGender) {
-    const VALID_TARGET_GENDERS = new Set([
-      'women',
-      'men',
-      'girls',
-      'boys',
-      'kids_boy',
-      'kids_girl',
-      'unisex',
-    ]);
-    const requestedGenders = String(query.targetGender)
-      .split(',')
-      .map((item) => item.trim().toLowerCase())
-      .filter(Boolean);
-
-    const genderClauses = requestedGenders
-      .map((g) => {
-        if (g === 'women') {
-          return {
-            OR: [
-              { targetGender: { in: ['women', 'girls'] } },
-              {
-                AND: [
-                  { targetGender: null },
-                  { category: { name: { startsWith: 'Women' } } },
-                ],
-              },
-            ],
-          };
-        }
-        if (g === 'men') {
-          return {
-            OR: [
-              { targetGender: { in: ['men', 'boys'] } },
-              {
-                AND: [
-                  { targetGender: null },
-                  { category: { name: { startsWith: 'Men' } } },
-                ],
-              },
-            ],
-          };
-        }
-        if (g === 'kids') {
-          return {
-            OR: [
-              { targetGender: { in: ['kids_boy', 'kids_girl'] } },
-              {
-                AND: [
-                  { targetGender: null },
-                  { category: { name: { contains: 'Kids' } } },
-                ],
-              },
-            ],
-          };
-        }
-        return VALID_TARGET_GENDERS.has(g) ? { targetGender: g } : null;
-      })
-      .filter(Boolean);
-
-    if (genderClauses.length === 1) {
-      where.AND = [...(where.AND || []), genderClauses[0]];
-    } else if (genderClauses.length > 1) {
-      where.AND = [...(where.AND || []), { OR: genderClauses }];
+    const g = String(query.targetGender).toLowerCase();
+    if (g === 'women') {
+      where.targetGender = { in: ['women', 'girls'] };
+    } else if (g === 'men') {
+      where.targetGender = { in: ['men', 'boys'] };
+    } else if (g === 'kids') {
+      where.targetGender = { in: ['kids_boy', 'kids_girl'] };
+    } else {
+      where.targetGender = g;
     }
   }
 
@@ -528,11 +487,10 @@ export const getProductByIdOrSlug = async (idOrSlug, viewerUser = null) => {
   };
 };
 
-export const createProduct = async (input, actorUser, options = {}) => {
-  const { allowAutoCreateCategory = true } = options;
+export const createProduct = async (input, actorUser) => {
   const categoryId = input.categoryId
     ? await resolveCategoryId(input.categoryId, { allowAutoCreate: false })
-    : await resolveCategoryId(input.category, { allowAutoCreate: allowAutoCreateCategory });
+    : await resolveCategoryId(input.category, { allowAutoCreate: true });
   if (!categoryId) {
     throw new ApiError(400, 'Valid category or categoryId is required', { code: 'INVALID_CATEGORY' });
   }
@@ -570,6 +528,7 @@ export const createProduct = async (input, actorUser, options = {}) => {
     }
   }
 
+  const normalizedImages = normalizeProductImageEntries(rawImages);
   const rawVariants = Array.isArray(input.variants) ? input.variants : [];
   const variantStockSum = rawVariants.reduce((sum, v) => sum + (Number(v.stock) || 0), 0);
   const initialStock =
@@ -617,7 +576,16 @@ export const createProduct = async (input, actorUser, options = {}) => {
         deliveryDays: input.deliveryDays || null,
         freeShipping: input.freeShipping !== undefined ? Boolean(input.freeShipping) : true,
         images: {
-          create: rawImages.map((img, idx) => buildProductImageRecord(img, idx)),
+          create: normalizedImages.map((img) => ({
+            url: img.url,
+            publicId: img.publicId,
+            storageProvider: img.storageProvider,
+            format: img.format,
+            altText: img.altText,
+            colorTag: img.colorTag,
+            isPrimary: img.isPrimary,
+            sortOrder: img.sortOrder,
+          })),
         },
         variants: {
           create: rawVariants.map((v) => ({
@@ -687,6 +655,28 @@ export const createProduct = async (input, actorUser, options = {}) => {
       tx
     );
 
+    if (product.status === 'Published') {
+      await notifyUsersByRole(
+        ROLES.CUSTOMER,
+        {
+          title: `New Arrival: ${product.name}`,
+          message: `${product.name} (₹${Number(product.price)}) is now live in ${product.category?.name || 'our boutique'}.`,
+          type: 'campaign',
+        },
+        tx
+      );
+    }
+
+    await createNotification(
+      {
+        targetRole: ROLES.ADMIN,
+        title: `Product Added: ${product.name}`,
+        message: `${product.name} (${product.sku}) created with ${initialStock} units (${product.status}).`,
+        type: 'stock',
+      },
+      tx
+    );
+
     return product;
   });
 
@@ -696,7 +686,10 @@ export const createProduct = async (input, actorUser, options = {}) => {
 export const updateProduct = async (id, input, actorUser) => {
   const existing = await prisma.product.findUnique({
     where: { id },
-    include: { variants: true },
+    include: {
+      variants: true,
+      images: { orderBy: { sortOrder: 'asc' } },
+    },
   });
 
   if (!existing) {
@@ -738,18 +731,40 @@ export const updateProduct = async (id, input, actorUser) => {
     }
   }
 
+  const normalizedImages = Array.isArray(input.images)
+    ? normalizeProductImageEntries(input.images, existing.images)
+    : null;
+  const removedImages = normalizedImages
+    ? collectRemovedProductImages(existing.images, normalizedImages)
+    : [];
+
+  let cleanupTaskIds = [];
   const updated = await prisma.$transaction(async (tx) => {
     let nextSlug;
     if (input.slug) nextSlug = slugify(input.slug);
 
-    if (Array.isArray(input.images)) {
+    if (normalizedImages) {
       await tx.productImage.deleteMany({ where: { productId: id } });
-      if (input.images.length > 0) {
+      if (normalizedImages.length > 0) {
         await tx.productImage.createMany({
-          data: input.images.map((img, idx) => ({
+          data: normalizedImages.map((img) => ({
             productId: id,
-            ...buildProductImageRecord(img, idx),
+            url: img.url,
+            publicId: img.publicId,
+            storageProvider: img.storageProvider,
+            format: img.format,
+            altText: img.altText,
+            colorTag: img.colorTag,
+            isPrimary: img.isPrimary,
+            sortOrder: img.sortOrder,
           })),
+        });
+      }
+
+      if (removedImages.length > 0) {
+        cleanupTaskIds = await enqueueMediaCleanupTasks(tx, removedImages, {
+          entityType: 'Product',
+          entityId: id,
         });
       }
     }
@@ -842,8 +857,28 @@ export const updateProduct = async (id, input, actorUser) => {
       tx
     );
 
+    if (existing.status !== 'Published' && product.status === 'Published') {
+      await notifyUsersByRole(
+        ROLES.CUSTOMER,
+        {
+          title: `New Arrival: ${product.name}`,
+          message: `${product.name} (₹${Number(product.price)}) is now live in ${product.category?.name || 'our boutique'}.`,
+          type: 'campaign',
+        },
+        tx
+      );
+    }
+
     return product;
   });
+
+  if (cleanupTaskIds.length > 0) {
+    try {
+      await processMediaCleanupTasks(cleanupTaskIds);
+    } catch {
+      // Pending cleanup tasks remain persisted in media_cleanup_tasks for retry
+    }
+  }
 
   return formatProduct(updated);
 };
@@ -851,7 +886,10 @@ export const updateProduct = async (id, input, actorUser) => {
 export const deleteOrArchiveProduct = async (id, actorUser) => {
   const existing = await prisma.product.findUnique({
     where: { id },
-    include: { _count: { select: { orderItems: true } } },
+    include: {
+      images: true,
+      _count: { select: { orderItems: true } },
+    },
   });
 
   if (!existing) {
@@ -875,15 +913,37 @@ export const deleteOrArchiveProduct = async (id, actorUser) => {
     return { archived: true, deleted: false, product: archived };
   }
 
-  await prisma.product.delete({ where: { id } });
+  let cleanupTaskIds = [];
+  await prisma.$transaction(async (tx) => {
+    if (existing.images.length > 0) {
+      cleanupTaskIds = await enqueueMediaCleanupTasks(tx, existing.images, {
+        entityType: 'Product',
+        entityId: id,
+      });
+    }
 
-  await recordAuditLog({
-    actorUserId: actorUser?.id || null,
-    action: 'PRODUCT_DELETED',
-    entityType: 'Product',
-    entityId: id,
-    summary: `Deleted product "${existing.name}"`,
+    await tx.product.delete({ where: { id } });
+
+    await recordAuditLog(
+      {
+        actorUserId: actorUser?.id || null,
+        action: 'PRODUCT_DELETED',
+        entityType: 'Product',
+        entityId: id,
+        summary: `Deleted product "${existing.name}"`,
+      },
+      tx
+    );
   });
 
-  return { archived: false, deleted: true };
+  let mediaCleanup = null;
+  if (cleanupTaskIds.length > 0) {
+    try {
+      mediaCleanup = await processMediaCleanupTasks(cleanupTaskIds);
+    } catch {
+      mediaCleanup = { processed: 0, completed: 0, skippedShared: 0, failed: cleanupTaskIds.length };
+    }
+  }
+
+  return { archived: false, deleted: true, ...(mediaCleanup ? { mediaCleanup } : {}) };
 };

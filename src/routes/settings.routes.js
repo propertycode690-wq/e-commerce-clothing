@@ -5,8 +5,6 @@ import { requirePermission, requireRole } from '../middlewares/role.middleware.j
 import { validate } from '../middlewares/validate.middleware.js';
 import { ROLES } from '../utils/constants.js';
 import {
-  testCloudinaryConnectionSchema,
-  updateCloudinarySettingsSchema,
   updatePaymentSettingsSchema,
   updateShippingSettingsSchema,
   updateStoreSettingsSchema,
@@ -21,23 +19,8 @@ router.use(requireAuth, requireRole(ROLES.ADMIN));
 
 router.get('/store', requirePermission('store_settings'), settingsController.getStoreSettings);
 router.get('/email-status', requirePermission('store_settings'), settingsController.getEmailStatus);
-router.get(
-  '/media/cloudinary',
-  requirePermission('store_settings'),
-  settingsController.getCloudinarySettings
-);
-router.put(
-  '/media/cloudinary',
-  requirePermission('store_settings'),
-  validate(updateCloudinarySettingsSchema),
-  settingsController.updateCloudinarySettings
-);
-router.post(
-  '/media/cloudinary/test',
-  requirePermission('store_settings'),
-  validate(testCloudinaryConnectionSchema),
-  settingsController.testCloudinaryConnection
-);
+router.get('/media/cloudinary', requirePermission('store_settings'), settingsController.getCloudinarySettings);
+router.post('/media/cloudinary/test', requirePermission('store_settings'), settingsController.testCloudinaryConnection);
 router.put(
   '/store',
   requirePermission('store_settings'),

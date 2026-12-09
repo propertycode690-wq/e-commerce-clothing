@@ -2,15 +2,12 @@ import { Router } from 'express';
 import * as inventoryController from '../controllers/inventory.controller.js';
 import * as productController from '../controllers/product.controller.js';
 import { optionalAuth, requireAuth } from '../middlewares/auth.middleware.js';
-import { bulkUploadMiddleware } from '../middlewares/bulkUpload.middleware.js';
 import { requirePermission, requireRole } from '../middlewares/role.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
-import { CATALOG_EDITOR_ROLES, ROLES } from '../utils/constants.js';
+import { bulkSpreadsheetUpload } from '../services/bulkProduct.service.js';
+import { CATALOG_EDITOR_ROLES } from '../utils/constants.js';
 import { adjustInventorySchema } from '../validators/commerce.validator.js';
 import {
-  bulkImportSchema,
-  bulkPreviewRowsSchema,
-  bulkTemplateQuerySchema,
   createProductSchema,
   listProductsQuerySchema,
   updateProductSchema,
@@ -21,49 +18,42 @@ const router = Router();
 router.get('/', optionalAuth, validate(listProductsQuerySchema), productController.listProducts);
 router.get('/featured', productController.getFeaturedProducts);
 router.get('/offers', productController.getOfferCategories);
-
-// Bulk product upload endpoints (Admin-only, registered before /:idOrSlug)
 router.get(
   '/bulk/meta',
   requireAuth,
-  requireRole(ROLES.ADMIN),
+  requireRole(...CATALOG_EDITOR_ROLES),
   requirePermission('products'),
   productController.getBulkMeta
 );
 router.get(
   '/bulk/template',
   requireAuth,
-  requireRole(ROLES.ADMIN),
+  requireRole(...CATALOG_EDITOR_ROLES),
   requirePermission('products'),
-  validate(bulkTemplateQuerySchema),
   productController.downloadBulkTemplate
 );
 router.post(
   '/bulk/preview',
   requireAuth,
-  requireRole(ROLES.ADMIN),
+  requireRole(...CATALOG_EDITOR_ROLES),
   requirePermission('products'),
-  bulkUploadMiddleware.single('file'),
+  bulkSpreadsheetUpload.single('file'),
   productController.previewBulkFile
 );
 router.post(
   '/bulk/preview-rows',
   requireAuth,
-  requireRole(ROLES.ADMIN),
+  requireRole(...CATALOG_EDITOR_ROLES),
   requirePermission('products'),
-  validate(bulkPreviewRowsSchema),
   productController.previewBulkRows
 );
 router.post(
   '/bulk/import',
   requireAuth,
-  requireRole(ROLES.ADMIN),
+  requireRole(...CATALOG_EDITOR_ROLES),
   requirePermission('products'),
-  bulkUploadMiddleware.single('file'),
-  validate(bulkImportSchema),
   productController.importBulkProducts
 );
-
 router.get('/:idOrSlug', optionalAuth, productController.getProductByIdOrSlug);
 
 router.post(
