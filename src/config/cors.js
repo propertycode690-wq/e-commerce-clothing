@@ -1,9 +1,13 @@
 import { env } from './env.js';
 
-const normalizeOrigin = (value = '') => value.trim().replace(/\/+$/, '');
+export const normalizeOrigin = (value = '') => String(value).trim().replace(/\/+$/, '');
 
-const buildAllowedOrigins = () => {
-  const configured = `${env.FRONTEND_URL || ''},${env.CORS_ORIGINS || ''}`
+export const buildAllowedOrigins = (customOrigins = []) => {
+  const fromCustom = (Array.isArray(customOrigins) ? customOrigins : [])
+    .map(normalizeOrigin)
+    .filter(Boolean);
+
+  const explicitEnvOrigins = `${process.env.FRONTEND_URL || ''},${env.CORS_ORIGINS || ''}`
     .split(',')
     .map(normalizeOrigin)
     .filter(Boolean);
@@ -14,38 +18,53 @@ const buildAllowedOrigins = () => {
     if (siteOrigin === 'https://laprimora.in') {
       defaults.push('https://www.laprimora.in');
     }
-    return Array.from(new Set([...configured.filter((o) => !o.includes('localhost')), ...defaults]));
+    return Array.from(
+      new Set([
+        ...fromCustom,
+        ...explicitEnvOrigins.filter((o) => !o.includes('localhost')),
+        ...defaults,
+      ])
+    );
   }
 
-  return Array.from(new Set(configured));
-};
+  const testFallback =
+    env.NODE_ENV === 'test' && env.FRONTEND_URL
+      ? env.FRONTEND_URL.split(',').map(normalizeOrigin).filter(Boolean)
+      : [];
 
-const allowedOrigins = buildAllowedOrigins();
+  return Array.from(new Set([...fromCustom, ...explicitEnvOrigins, ...testFallback]));
+};
 
 /**
- * CORS configuration restricting access to configured frontend origins
- * while allowing cookies/Authorization headers for JWT & refresh flows.
+ * Creates Express CORS options from a centralized origin list + optional env overrides.
  */
-export const corsOptions = {
-  origin(origin, callback) {
-    // Allow non-browser requests (curl, server-to-server, Supertest) with no Origin header
-    if (!origin) {
-      return callback(null, true);
-    }
+export const createCorsOptions = (customOrigins = []) => {
+  const allowedOrigins = buildAllowedOrigins(customOrigins);
 
-    if (allowedOrigins.includes(normalizeOrigin(origin))) {
-      return callback(null, true);
-    }
+  return {
+    origin(origin, callback) {
+      // Allow non-browser requests (curl, server-to-server, Supertest) with no Origin header
+      if (!origin) {
+        return callback(null, true);
+      }
 
-    const corsError = new Error(`Origin ${origin} is not allowed by CORS policy`);
-    corsError.statusCode = 403;
-    return callback(corsError);
-  },
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'x-guest-session'],
-  exposedHeaders: ['Content-Disposition'],
-  maxAge: 86400,
+      if (allowedOrigins.includes(normalizeOrigin(origin))) {
+        return callback(null, true);
+      }
+
+      const corsError = new Error(`Origin ${origin} is not allowed by CORS policy`);
+      corsError.statusCode = 403;
+      corsError.code = 'CORS_NOT_ALLOWED';
+      return callback(corsError);
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'x-guest-session'],
+    exposedHeaders: ['Content-Disposition'],
+    maxAge: 86400,
+  };
 };
+
+export const corsOptions = createCorsOptions();
 
 export default corsOptions;

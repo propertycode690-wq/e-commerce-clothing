@@ -4,12 +4,21 @@ import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import morgan from 'morgan';
 import { env } from './config/env.js';
-import { corsOptions } from './config/cors.js';
+import { createCorsOptions } from './config/cors.js';
 import { storageConfig } from './config/storage.js';
 import { apiRateLimiter } from './middlewares/rateLimit.middleware.js';
 import { notFoundHandler } from './middlewares/notFound.middleware.js';
 import { errorHandler } from './middlewares/error.middleware.js';
 import apiRoutes from './routes/index.js';
+
+// Centralized CORS allowed frontend URLs — add as many origins as needed here
+export const ALLOWED_CORS_ORIGINS = [
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'https://hilarious-brioche-26cdb0.netlify.app',
+  'https://laprimora.in',
+  'https://www.laprimora.in',
+];
 
 const app = express();
 
@@ -23,7 +32,7 @@ app.use(
     crossOriginResourcePolicy: { policy: 'cross-origin' },
   })
 );
-app.use(cors(corsOptions));
+app.use(cors(createCorsOptions(ALLOWED_CORS_ORIGINS)));
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 app.use(cookieParser());
