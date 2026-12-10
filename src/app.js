@@ -18,6 +18,7 @@ export const ALLOWED_CORS_ORIGINS = [
   'https://hilarious-brioche-26cdb0.netlify.app',
   'https://laprimora.in',
   'https://www.laprimora.in',
+  'https://laprimora.netlify.app'
 ];
 
 const app = express();
